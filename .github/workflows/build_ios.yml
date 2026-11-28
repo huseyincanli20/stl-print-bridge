@@ -1,0 +1,62 @@
+name: Build iOS IPA
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: 'macOS Runner Sunucusu'
+        required: true
+        default: 'macos-latest'
+        type: choice
+        options:
+          - 'macos-latest'
+          - 'macos-15'
+          - 'macos-14'
+
+jobs:
+  build-ios:
+    name: Build STL Print Bridge IPA (${{ github.event.inputs.runner || 'macos-latest' }})
+    runs-on: ${{ github.event.inputs.runner || 'macos-latest' }}
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: '3.24.5'
+          cache: true
+
+      - name: Install Dart Dependencies
+        run: flutter pub get
+
+      - name: Prepare iOS Podfile (iOS 13.0+)
+        run: |
+          flutter build ios --config-only --no-codesign
+          if [ -f ios/Podfile ]; then
+            sed -i '' "s/# platform :ios, '12.0'/platform :ios, '13.0'/g" ios/Podfile
+            sed -i '' "s/platform :ios, '12.0'/platform :ios, '13.0'/g" ios/Podfile
+          fi
+
+      - name: Build iOS Application (Unsigned Release)
+        run: |
+          flutter build ios --release --no-codesign --no-tree-shake-icons
+
+      - name: Package IPA Archive
+        run: |
+          mkdir -p Payload
+          cp -r build/ios/iphoneos/Runner.app Payload/
+          zip -qr stl_print_bridge.ipa Payload
+          rm -rf Payload
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: stl-print-bridge-ios-ipa
+          path: stl_print_bridge.ipa
+          retention-days: 14
