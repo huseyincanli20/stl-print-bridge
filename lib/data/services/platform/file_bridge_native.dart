@@ -81,4 +81,80 @@ class _NativeFileBridge implements PlatformFileBridge {
     await file.writeAsBytes(bytes, flush: true);
     return file.path;
   }
+
+  @override
+  Future<String?> openDirectlyInDesktopSlicer({
+    required String targetId,
+    required String fileName,
+    required Uint8List bytes,
+  }) async {
+    if (!Platform.isWindows && !Platform.isMacOS && !Platform.isLinux) {
+      return null;
+    }
+
+    final filePath = await writeTempShareFile(
+      fileName: fileName,
+      bytes: bytes,
+    );
+    if (filePath == null) return null;
+
+    if (Platform.isWindows) {
+      final exe = _findWindowsSlicerExe(targetId);
+      if (exe != null) {
+        await Process.start(exe, [filePath], mode: ProcessStartMode.detached);
+        return exe;
+      }
+      await Process.start(
+        'cmd',
+        ['/c', 'start', '', filePath],
+        mode: ProcessStartMode.detached,
+      );
+      return 'Windows Varsayılan Uygulaması';
+    } else if (Platform.isMacOS) {
+      await Process.start('open', [filePath], mode: ProcessStartMode.detached);
+      return 'macOS Open';
+    } else {
+      await Process.start(
+        'xdg-open',
+        [filePath],
+        mode: ProcessStartMode.detached,
+      );
+      return 'Linux xdg-open';
+    }
+  }
+
+  String? _findWindowsSlicerExe(String targetId) {
+    final localApp = Platform.environment['LOCALAPPDATA'] ?? '';
+    final map = <String, List<String>>{
+      'bambu_studio': [
+        r'C:\Program Files\Bambu Studio\bambu-studio.exe',
+        r'C:\Program Files (x86)\Bambu Studio\bambu-studio.exe',
+        if (localApp.isNotEmpty)
+          p.join(localApp, 'Programs', 'Bambu Studio', 'bambu-studio.exe'),
+      ],
+      'flash_studio': [
+        r'C:\Program Files\Flashforge\Flash Studio Desktop\flash studio.exe',
+        r'C:\Program Files\Orca-Flashforge\orca-flashforge.exe',
+        r'C:\Program Files\FlashForge\FlashPrint 5\FlashPrint.exe',
+      ],
+      'creality_print': [
+        r'C:\Program Files\Creality\Creality Print 5.1\CrealityPrint.exe',
+        r'C:\Program Files\Creality\Creality Print\CrealityPrint.exe',
+      ],
+      'orca_slicer': [
+        r'C:\Program Files\OrcaSlicer\orca-slicer.exe',
+        if (localApp.isNotEmpty)
+          p.join(localApp, 'Programs', 'OrcaSlicer', 'orca-slicer.exe'),
+      ],
+      'prusa_cura': [
+        r'C:\Program Files\Prusa3D\PrusaSlicer\prusa-slicer.exe',
+        r'C:\Program Files\UltiMaker Cura\UltiMaker-Cura.exe',
+      ],
+    };
+
+    for (final path in map[targetId] ?? const <String>[]) {
+      if (File(path).existsSync()) return path;
+    }
+    return null;
+  }
 }

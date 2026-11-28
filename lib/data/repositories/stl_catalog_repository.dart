@@ -15,7 +15,7 @@ class StlCatalogRepository {
   })  : _fileBridge = fileBridge,
         _stlParser = stlParser ?? const StlParser();
 
-  static const String _catalogPrefsKey = 'stl_bridge_catalog_v1';
+  static const String _catalogPrefsKey = 'stl_bridge_catalog_v2';
 
   final PlatformFileBridge _fileBridge;
   final StlParser _stlParser;
@@ -161,7 +161,7 @@ class StlCatalogRepository {
           fileSizeBytes: bytes.length,
           fileName: item.fileName,
           hostedFileUrl:
-              'https://cdn.stlprintbridge.app/models/${item.id}/${item.fileName}',
+              'https://raw.githubusercontent.com/huseyincanli20/stl-print-bridge/main/public_models/${item.fileName}',
           createdAt: DateTime.now().subtract(Duration(hours: seeded.length * 9)),
           proceduralPresetKey: item.key,
         ),

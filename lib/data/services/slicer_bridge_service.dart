@@ -11,6 +11,7 @@ import '../../domain/services/threemf_packager.dart';
 import 'platform/file_bridge.dart';
 
 enum DispatchStatus {
+  launchedDirectBridge,
   launchedProtocol,
   sharedViaOsSheet,
   exportedFile,
@@ -87,12 +88,78 @@ class SlicerBridgeService {
     return '$baseName.${format.extension}';
   }
 
-  /// Launches desktop/mobile custom URL scheme (`bambustudio://`, `crealityprint://`, `orcaslicer://`, `bambuhandy://`).
+  /// Smart cross-platform opener:
+  /// 1. Desktop Native or Web + Local Slicer Bridge (127.0.0.1:17580): opens `.3mf`/`.stl`
+  ///    directly inside `bambu-studio.exe` / `flash studio.exe` with zero domain restrictions.
+  /// 2. iOS / Android Native: opens OS Share Sheet with the real `.3mf`/`.stl` file for Bambu Handy / Creality Cloud.
+  /// 3. Remote Web without Local Bridge: avoids Bambu Studio's MakerWorld-locked URL error by
+  ///    downloading the ready `.3mf` file directly (or launching open URI schemes for Orca/Creality/Prusa).
   Future<BridgeDispatchResult> launchDirectProtocol({
     required SlicerTarget target,
     required StlModelEntry entry,
     required ExportContainerFormat format,
+    Uint8List? rawStlBytes,
+    StlMesh? mesh,
   }) async {
+    final fileName = resolveExportFileName(entry, format);
+
+    if (rawStlBytes != null && mesh != null) {
+      final payload = preparePayloadBytes(
+        entry: entry,
+        rawStlBytes: rawStlBytes,
+        mesh: mesh,
+        format: format,
+      );
+
+      // 1. Try direct desktop slicer execution (Native Desktop OR Web Local Bridge)
+      final launchedExe = await _fileBridge.openDirectlyInDesktopSlicer(
+        targetId: target.id,
+        fileName: fileName,
+        bytes: payload,
+      );
+      if (launchedExe != null) {
+        return BridgeDispatchResult(
+          status: DispatchStatus.launchedDirectBridge,
+          message:
+              '$fileName doğrudan ${target.name} uygulamasına aktarıldı ve tablaya yüklendi ($launchedExe).',
+        );
+      }
+
+      // 2. On iOS / Android native app, hand real file directly to Bambu Handy / Creality Cloud via Share Sheet
+      if (!kIsWeb &&
+          (defaultTargetPlatform == TargetPlatform.iOS ||
+              defaultTargetPlatform == TargetPlatform.android)) {
+        return shareFileToPrinterApp(
+          target: target,
+          entry: entry,
+          rawStlBytes: rawStlBytes,
+          mesh: mesh,
+          format: format,
+        );
+      }
+
+      // 3. Bambu Studio & Flash Studio block non-MakerWorld remote URLs on bambustudio:// ("unknown file format").
+      // If local bridge isn't running on a remote browser, download the .3mf/.stl cleanly instead of triggering error!
+      final blocksThirdPartyUrl = target.id == 'bambu_studio' ||
+          target.id == 'flash_studio' ||
+          entry.hostedFileUrl.isEmpty ||
+          entry.isOwnedByUser;
+
+      if (kIsWeb && blocksThirdPartyUrl) {
+        await _fileBridge.exportOrDownloadFile(
+          fileName: fileName,
+          bytes: payload,
+          mimeType: format.mimeType,
+        );
+        return BridgeDispatchResult(
+          status: DispatchStatus.exportedFile,
+          message:
+              '${target.name} dış sitelerden URL indirmesini güvenlik nedeniyle kısıtladığı için $fileName otomatik indirildi. '
+              '(Chrome İndirilenler menüsünde dosyaya sağ tıklayıp "Bu tür dosyaları her zaman aç" derseniz doğrudan ${target.name} içinde açılır.)',
+        );
+      }
+    }
+
     final uriString = buildTargetProtocolUri(
       target: target,
       entry: entry,
@@ -114,7 +181,7 @@ class SlicerBridgeService {
         );
       }
     } catch (_) {
-      // Fall through to helpful fallback guidance
+      // Fall through to fallback
     }
 
     if (target.webUploadFallbackUrl != null) {
@@ -137,8 +204,7 @@ class SlicerBridgeService {
       status: DispatchStatus.failed,
       protocolUri: uriString,
       message:
-          '${target.name} uygulaması bu cihazda algılanamadı ($uriString). '
-          'Mobil cihazdaysanız "Sistem Paylaşımı ile Gönder" seçeneğini, masaüstündeyseniz "Dosyayı İndir" seçeneğini kullanabilirsiniz.',
+          '${target.name} uygulaması algılanamadı. "Dosyayı İndir" veya "Sistem Paylaşımı ile Gönder" seçeneğini kullanabilirsiniz.',
     );
   }
 
@@ -236,7 +302,7 @@ class SlicerBridgeService {
         status: DispatchStatus.exportedFile,
         savedPath: savedLocation,
         message: kIsWeb
-            ? '$fileName tarayıcı üzerinden indirildi. İndirilen dosyaya çift tıklayarak varsayılan Slicer içinde açabilirsiniz.'
+            ? '$fileName tarayıcı üzerinden indirildi. İndirilen dosyaya çift tıklayarak ${entry.title} modelini Slicer içinde açabilirsiniz.'
             : '$fileName dışa aktarıldı: ${savedLocation ?? fileName}',
       );
     } catch (e) {

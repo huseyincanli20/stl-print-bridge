@@ -33,4 +33,12 @@ class _StubFileBridge implements PlatformFileBridge {
     required Uint8List bytes,
   }) async =>
       null;
+
+  @override
+  Future<String?> openDirectlyInDesktopSlicer({
+    required String targetId,
+    required String fileName,
+    required Uint8List bytes,
+  }) async =>
+      null;
 }

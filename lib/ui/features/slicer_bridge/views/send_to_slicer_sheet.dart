@@ -57,19 +57,35 @@ class _SendToSlicerSheetState extends State<SendToSlicerSheet> {
       _lastResult = null;
     });
 
-    final result = await widget.viewModel.bridgeService.launchDirectProtocol(
-      target: _selectedTarget,
-      entry: widget.entry,
-      format: _format,
-    );
-    if (result.isSuccess) {
-      await widget.viewModel.recordDispatch(widget.entry.id);
-    }
-    if (mounted) {
-      setState(() {
-        _busy = false;
-        _lastResult = result;
-      });
+    try {
+      final bytes = await widget.viewModel.loadStlBytes(widget.entry);
+      final mesh = await widget.viewModel.loadMesh(widget.entry);
+      final result = await widget.viewModel.bridgeService.launchDirectProtocol(
+        target: _selectedTarget,
+        entry: widget.entry,
+        format: _format,
+        rawStlBytes: bytes,
+        mesh: mesh,
+      );
+      if (result.isSuccess) {
+        await widget.viewModel.recordDispatch(widget.entry.id);
+      }
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _lastResult = result;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _lastResult = BridgeDispatchResult(
+            status: DispatchStatus.failed,
+            message: 'Gönderim hatası: $e',
+          );
+        });
+      }
     }
   }
 

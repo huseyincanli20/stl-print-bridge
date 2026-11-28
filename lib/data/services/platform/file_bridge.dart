@@ -21,4 +21,13 @@ abstract class PlatformFileBridge {
     required String fileName,
     required Uint8List bytes,
   });
+
+  /// Directly launches an installed desktop slicer (e.g. Bambu Studio, Flash Studio)
+  /// with the generated `.3mf`/`.stl` file, either natively on Desktop OS or via
+  /// the localhost companion bridge on Web. Returns launched app description or null.
+  Future<String?> openDirectlyInDesktopSlicer({
+    required String targetId,
+    required String fileName,
+    required Uint8List bytes,
+  });
 }
