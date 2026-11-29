@@ -10,10 +10,15 @@ import 'package:path/path.dart' as p;
 /// with visible foreground window activation (`SW_SHOWNORMAL`).
 Future<void> main(List<String> args) async {
   const port = 17580;
-  final server = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
+  // Bind 0.0.0.0 so both local Chrome (127.0.0.1) AND iPhone/Android on same Wi-Fi LAN can send models directly to PC slicers!
+  final server = await HttpServer.bind(InternetAddress.anyIPv4, port);
+  final lanIps = await _detectLanIps();
   stdout.writeln(
-    'STL Print Bridge Yerel Slicer Servisi aktif: http://127.0.0.1:$port',
+    'STL Print Bridge Yerel & Wi-Fi Slicer Servisi aktif: http://127.0.0.1:$port',
   );
+  for (final ip in lanIps) {
+    stdout.writeln('  -> Mobil Wi-Fi Köprü Adresi: http://$ip:$port');
+  }
 
   await for (final HttpRequest req in server) {
     _addCorsHeaders(req.response);
@@ -204,4 +209,22 @@ String? _findExecutable(String targetId) {
     }
   }
   return null;
+}
+
+Future<List<String>> _detectLanIps() async {
+  final out = <String>[];
+  try {
+    final interfaces = await NetworkInterface.list(
+      type: InternetAddressType.IPv4,
+      includeLoopback: false,
+    );
+    for (final iface in interfaces) {
+      for (final addr in iface.addresses) {
+        if (!addr.address.startsWith('169.254.')) {
+          out.add(addr.address);
+        }
+      }
+    }
+  } catch (_) {}
+  return out;
 }

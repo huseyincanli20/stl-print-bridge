@@ -26,17 +26,44 @@ class SendToSlicerSheet extends StatefulWidget {
 class _SendToSlicerSheetState extends State<SendToSlicerSheet> {
   late SlicerTarget _selectedTarget;
   late ExportContainerFormat _format;
+  final _pcIpCtrl = TextEditingController(text: '192.168.1.52');
   bool _busy = false;
   BridgeDispatchResult? _lastResult;
+
+  bool get _isMobileNative =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.iOS ||
+          defaultTargetPlatform == TargetPlatform.android);
 
   @override
   void initState() {
     super.initState();
     _selectedTarget = widget.initialTarget ??
         (kIsWeb
-            ? SlicerTarget.presets[1] // Bambu Studio default on Web
-            : SlicerTarget.presets[0]); // Bambu Handy default on Mobile
-    _format = _selectedTarget.prefersThreeMf
+            ? SlicerTarget.presets[1] // Bambu Studio on Web
+            : SlicerTarget.presets[2]); // Creality Cloud (native mobile slicer) default on Mobile!
+    _format = _defaultFormatFor(_selectedTarget);
+    if (_isMobileNative) {
+      widget.viewModel.bridgeService.getSavedPcLanIp().then((savedIp) {
+        if (mounted) {
+          _pcIpCtrl.text = savedIp;
+        }
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _pcIpCtrl.dispose();
+    super.dispose();
+  }
+
+  ExportContainerFormat _defaultFormatFor(SlicerTarget target) {
+    // On mobile, .STL (`public.standard-tesselated-geometry-format`) has universal Open-In support in Creality Cloud & CAD apps
+    if (_isMobileNative && target.id == 'creality_cloud') {
+      return ExportContainerFormat.stl;
+    }
+    return target.prefersThreeMf
         ? ExportContainerFormat.threemf
         : ExportContainerFormat.stl;
   }
@@ -44,9 +71,7 @@ class _SendToSlicerSheetState extends State<SendToSlicerSheet> {
   void _selectTarget(SlicerTarget target) {
     setState(() {
       _selectedTarget = target;
-      _format = target.prefersThreeMf
-          ? ExportContainerFormat.threemf
-          : ExportContainerFormat.stl;
+      _format = _defaultFormatFor(target);
       _lastResult = null;
     });
   }
@@ -89,6 +114,85 @@ class _SendToSlicerSheetState extends State<SendToSlicerSheet> {
     }
   }
 
+  Future<void> _handleLaunchMobileApp() async {
+    setState(() {
+      _busy = true;
+      _lastResult = null;
+    });
+
+    try {
+      final bytes = await widget.viewModel.loadStlBytes(widget.entry);
+      final mesh = await widget.viewModel.loadMesh(widget.entry);
+      final result =
+          await widget.viewModel.bridgeService.launchCompanionMobileApp(
+        target: _selectedTarget,
+        entry: widget.entry,
+        rawStlBytes: bytes,
+        mesh: mesh,
+        format: _format,
+      );
+      if (result.isSuccess) {
+        await widget.viewModel.recordDispatch(widget.entry.id);
+      }
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _lastResult = result;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _lastResult = BridgeDispatchResult(
+            status: DispatchStatus.failed,
+            message: 'Uygulama başlatma hatası: $e',
+          );
+        });
+      }
+    }
+  }
+
+  Future<void> _handleWifiToPcSlicer() async {
+    setState(() {
+      _busy = true;
+      _lastResult = null;
+    });
+
+    try {
+      final bytes = await widget.viewModel.loadStlBytes(widget.entry);
+      final mesh = await widget.viewModel.loadMesh(widget.entry);
+      final result =
+          await widget.viewModel.bridgeService.sendOverWifiToPcSlicer(
+        pcLanIp: _pcIpCtrl.text,
+        target: _selectedTarget,
+        entry: widget.entry,
+        rawStlBytes: bytes,
+        mesh: mesh,
+        format: _format,
+      );
+      if (result.isSuccess) {
+        await widget.viewModel.recordDispatch(widget.entry.id);
+      }
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _lastResult = result;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _lastResult = BridgeDispatchResult(
+            status: DispatchStatus.failed,
+            message: 'Wi-Fi aktarım hatası: $e',
+          );
+        });
+      }
+    }
+  }
+
   Future<void> _handleOsShare() async {
     setState(() {
       _busy = true;
@@ -105,6 +209,7 @@ class _SendToSlicerSheetState extends State<SendToSlicerSheet> {
         rawStlBytes: bytes,
         mesh: mesh,
         format: _format,
+        preferDirectOpenIn: false,
       );
       if (result.isSuccess) {
         await widget.viewModel.recordDispatch(widget.entry.id);
@@ -174,9 +279,20 @@ class _SendToSlicerSheetState extends State<SendToSlicerSheet> {
       format: _format,
     );
 
+    final isIosBambuOrFlash = _isMobileNative &&
+        (_selectedTarget.id == 'bambu_handy' ||
+            _selectedTarget.id == 'bambu_studio' ||
+            _selectedTarget.id == 'flash_maker' ||
+            _selectedTarget.id == 'flash_studio');
+
     return SafeArea(
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
+        padding: EdgeInsets.fromLTRB(
+          20,
+          14,
+          20,
+          20 + MediaQuery.viewInsetsOf(context).bottom,
+        ),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 740),
           child: SingleChildScrollView(
@@ -275,39 +391,37 @@ class _SendToSlicerSheetState extends State<SendToSlicerSheet> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 3,
-                            ),
-                            decoration: BoxDecoration(
-                              color: _selectedTarget.accentColor
-                                  .withOpacity(0.18),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(
-                              '${_selectedTarget.vendor} • ${_selectedTarget.platformType.label}',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w600,
-                                color: _selectedTarget.accentColor,
-                              ),
-                            ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: _selectedTarget.accentColor.withOpacity(0.18),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          '${_selectedTarget.vendor} • ${_selectedTarget.platformType.label}',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: _selectedTarget.accentColor,
                           ),
-                        ],
+                        ),
                       ),
                       const SizedBox(height: 8),
                       Text(
-                        _selectedTarget.integrationSummary,
+                        isIosBambuOrFlash
+                            ? 'Bambu Handy ve FlashMaker iOS uygulamaları telefondan ham .STL dilimlemez (telefonda doğrudan dilimleme için Creality Cloud seçebilir veya aşağıdaki Wi-Fi Köprüsü ile modeli tek dokunuşla bilgisayarınızdaki Bambu Studio / Flash Studio ekranında açabilirsiniz).'
+                            : _selectedTarget.integrationSummary,
                         style: const TextStyle(
                           fontSize: 13,
                           color: Colors.white70,
                           height: 1.4,
                         ),
                       ),
-                      if (_selectedTarget.supportsCustomScheme) ...[
+                      if (! _isMobileNative &&
+                          _selectedTarget.supportsCustomScheme) ...[
                         const SizedBox(height: 10),
                         Container(
                           padding: const EdgeInsets.symmetric(
@@ -394,6 +508,82 @@ class _SendToSlicerSheetState extends State<SendToSlicerSheet> {
                     });
                   },
                 ),
+
+                // Mobile-only Wi-Fi Direct to PC Bambu Studio / Flash Studio Bridge!
+                if (_isMobileNative) ...[
+                  const SizedBox(height: 14),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF0B1120),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: const Color(0xFF38BDF8).withOpacity(0.35),
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Row(
+                          children: [
+                            Icon(
+                              Icons.wifi_rounded,
+                              size: 18,
+                              color: Color(0xFF38BDF8),
+                            ),
+                            SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Wi-Fi ile Bilgisayardaki Slicer\'da Aç (Bambu / Flash Studio)',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.bold,
+                                  color: Color(0xFF38BDF8),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: _pcIpCtrl,
+                                keyboardType: TextInputType.url,
+                                style: const TextStyle(fontSize: 13),
+                                decoration: const InputDecoration(
+                                  isDense: true,
+                                  labelText: 'Bilgisayar Wi-Fi IP Adresi',
+                                  hintText: '192.168.1.52',
+                                  prefixIcon: Icon(Icons.computer_rounded, size: 18),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: const Color(0xFF38BDF8),
+                                foregroundColor: Colors.black,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 12,
+                                ),
+                              ),
+                              onPressed: _busy ? null : _handleWifiToPcSlicer,
+                              icon: const Icon(Icons.cast_connected_rounded, size: 17),
+                              label: const Text(
+                                'PC\'de Aç',
+                                style: TextStyle(fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+
                 if (_lastResult != null) ...[
                   const SizedBox(height: 14),
                   Container(
@@ -425,7 +615,10 @@ class _SendToSlicerSheetState extends State<SendToSlicerSheet> {
                         Expanded(
                           child: Text(
                             _lastResult!.message,
-                            style: const TextStyle(fontSize: 12.8, height: 1.35),
+                            style: const TextStyle(
+                              fontSize: 12.8,
+                              height: 1.35,
+                            ),
                           ),
                         ),
                       ],
@@ -449,10 +642,26 @@ class _SendToSlicerSheetState extends State<SendToSlicerSheet> {
                       onPressed: _busy ? null : _handleProtocolLaunch,
                       icon: const Icon(Icons.open_in_new_rounded),
                       label: Text(
-                        '${_selectedTarget.name} İçinde Doğrudan Aç',
+                        _isMobileNative
+                            ? 'Uygulamayla Aç (${_selectedTarget.name})'
+                            : '${_selectedTarget.name} İçinde Doğrudan Aç',
                         style: const TextStyle(fontWeight: FontWeight.bold),
                       ),
                     ),
+                    if (_isMobileNative)
+                      FilledButton.tonalIcon(
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 13,
+                          ),
+                        ),
+                        onPressed: _busy ? null : _handleLaunchMobileApp,
+                        icon: const Icon(Icons.launch_rounded),
+                        label: Text(
+                          '${_selectedTarget.name} Uygulamasını Başlat',
+                        ),
+                      ),
                     FilledButton.tonalIcon(
                       style: FilledButton.styleFrom(
                         padding: const EdgeInsets.symmetric(
@@ -463,7 +672,7 @@ class _SendToSlicerSheetState extends State<SendToSlicerSheet> {
                       onPressed: _busy ? null : _handleOsShare,
                       icon: const Icon(Icons.ios_share_rounded),
                       label: Text(
-                        'Sistem Paylaşımı ile Gönder (.${_format.extension.toUpperCase()})',
+                        'Paylaş (.${_format.extension.toUpperCase()})',
                       ),
                     ),
                     OutlinedButton.icon(
@@ -476,7 +685,9 @@ class _SendToSlicerSheetState extends State<SendToSlicerSheet> {
                       onPressed: _busy ? null : _handleDirectDownload,
                       icon: const Icon(Icons.download_rounded),
                       label: Text(
-                        '.${_format.extension.toUpperCase()} Olarak İndir / Kaydet',
+                        _isMobileNative
+                            ? 'Dosyalar\'a Kaydet (.${_format.extension.toUpperCase()})'
+                            : '.${_format.extension.toUpperCase()} Olarak İndir',
                       ),
                     ),
                   ],

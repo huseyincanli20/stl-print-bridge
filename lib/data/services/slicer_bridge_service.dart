@@ -1,7 +1,10 @@
-import 'dart:ui' show Rect;
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:share_plus/share_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../domain/models/slicer_target.dart';
@@ -41,13 +44,38 @@ class SlicerBridgeService {
     required PlatformFileBridge fileBridge,
     CloudflareR2StorageService? r2Storage,
     ThreeMfPackager? threeMfPackager,
+    http.Client? httpClient,
   })  : _fileBridge = fileBridge,
         _r2Storage = r2Storage,
-        _threeMfPackager = threeMfPackager ?? const ThreeMfPackager();
+        _threeMfPackager = threeMfPackager ?? const ThreeMfPackager(),
+        _http = httpClient ?? http.Client();
+
+  static const MethodChannel _iosBridgeChannel =
+      MethodChannel('com.stlbridge.app/ios_bridge');
+  static const String _pcBridgeIpPrefsKey = 'stl_bridge_pc_lan_ip_v1';
 
   final PlatformFileBridge _fileBridge;
   final CloudflareR2StorageService? _r2Storage;
   final ThreeMfPackager _threeMfPackager;
+  final http.Client _http;
+
+  bool get isIosNative =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+
+  bool get isMobileNative =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.iOS ||
+          defaultTargetPlatform == TargetPlatform.android);
+
+  Future<String> getSavedPcLanIp() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_pcBridgeIpPrefsKey) ?? '192.168.1.52';
+  }
+
+  Future<void> savePcLanIp(String ip) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_pcBridgeIpPrefsKey, ip.trim());
+  }
 
   String buildTargetProtocolUri({
     required SlicerTarget target,
@@ -91,13 +119,172 @@ class SlicerBridgeService {
     return '$baseName.${format.extension}';
   }
 
-  /// Smart cross-platform opener:
-  /// 1. Desktop Native or Web + Local Slicer Bridge (127.0.0.1:17580): opens `.3mf`/`.stl`
-  ///    visibly (`SW_SHOWNORMAL`) inside `bambu-studio.exe` / `flash studio.exe`.
-  /// 2. iOS / Android Native: opens pure single-file OS Share Sheet (`NSURL`) so Creality Cloud,
-  ///    Bambu Handy, Files, and other 3D apps appear in the native "Open In" row.
-  /// 3. Desktop/Web selecting a mobile-only target (e.g. Bambu Handy on PC): offers automatic
-  ///    desktop companion fallback (Bambu Studio / Flash Studio) or cloud upload page + file download.
+  /// Sends `.3mf` or `.stl` from iPhone / Android over Wi-Fi LAN directly to the
+  /// user's PC running `bin/local_slicer_bridge.dart` (opening Bambu Studio or Flash Studio on PC!).
+  Future<BridgeDispatchResult> sendOverWifiToPcSlicer({
+    required String pcLanIp,
+    required SlicerTarget target,
+    required StlModelEntry entry,
+    required Uint8List rawStlBytes,
+    required StlMesh mesh,
+    required ExportContainerFormat format,
+  }) async {
+    final cleanIp = pcLanIp
+        .trim()
+        .replaceFirst(RegExp(r'^https?://'), '')
+        .split(':')
+        .first
+        .trim();
+    if (cleanIp.isEmpty) {
+      return const BridgeDispatchResult(
+        status: DispatchStatus.failed,
+        message: 'Lütfen bilgisayarınızın Wi-Fi IP adresini girin (Örn: 192.168.1.52).',
+      );
+    }
+
+    await savePcLanIp(cleanIp);
+
+    final desktopTargetId = switch (target.id) {
+      'bambu_handy' => 'bambu_studio',
+      'flash_maker' => 'flash_studio',
+      'creality_cloud' => 'creality_print',
+      _ => target.id,
+    };
+
+    final payload = preparePayloadBytes(
+      entry: entry,
+      rawStlBytes: rawStlBytes,
+      mesh: mesh,
+      format: format,
+    );
+    final fileName = resolveExportFileName(entry, format);
+
+    try {
+      final uri = Uri.parse(
+        'http://$cleanIp:17580/open-in-slicer'
+        '?target=${Uri.encodeQueryComponent(desktopTargetId)}'
+        '&filename=${Uri.encodeQueryComponent(fileName)}',
+      );
+      final resp = await _http
+          .post(
+            uri,
+            headers: const {'Content-Type': 'application/octet-stream'},
+            body: payload,
+          )
+          .timeout(const Duration(seconds: 5));
+
+      if (resp.statusCode == 200) {
+        final decoded = jsonDecode(resp.body) as Map<String, dynamic>;
+        final exe = decoded['exe'] as String? ?? desktopTargetId;
+        return BridgeDispatchResult(
+          status: DispatchStatus.launchedDirectBridge,
+          message:
+              'Başarılı! $fileName Wi-Fi üzerinden bilgisayarınıza ($cleanIp) gönderildi ve doğrudan açıldı: $exe',
+        );
+      }
+      return BridgeDispatchResult(
+        status: DispatchStatus.failed,
+        message:
+            'Bilgisayar yanıt verdi ancak dilimleyici açılamadı (${resp.statusCode}): ${resp.body}',
+      );
+    } catch (e) {
+      return BridgeDispatchResult(
+        status: DispatchStatus.failed,
+        message:
+            'Bilgisayara ($cleanIp:17580) ulaşılamadı. Telefon ve bilgisayarın aynı Wi-Fi ağında olduğundan ve bilgisayarda local_slicer_bridge servisinin (veya Windows Güvenlik Duvarı izninin) açık olduğundan emin olun.',
+      );
+    }
+  }
+
+  /// Launches the mobile companion app directly on iOS/Android (`bambulab://`, `crealitycloud://`, etc.)
+  /// AND saves the `.stl`/`.3mf` into iPhone `Dosyalar -> iPhone'umda -> STL Bridge` so it's ready to pick.
+  Future<BridgeDispatchResult> launchCompanionMobileApp({
+    required SlicerTarget target,
+    required StlModelEntry entry,
+    required Uint8List rawStlBytes,
+    required StlMesh mesh,
+    required ExportContainerFormat format,
+  }) async {
+    final payload = preparePayloadBytes(
+      entry: entry,
+      rawStlBytes: rawStlBytes,
+      mesh: mesh,
+      format: format,
+    );
+    final fileName = resolveExportFileName(entry, format);
+
+    // Save into visible iOS Files -> "STL Bridge" directory first!
+    await _fileBridge.exportOrDownloadFile(
+      fileName: fileName,
+      bytes: payload,
+      mimeType: format.mimeType,
+    );
+
+    final candidateUrls = switch (target.id) {
+      'bambu_handy' || 'bambu_studio' => <String>[
+          'bambulab://',
+          'bambuhandy://',
+          'https://makerworld.com/en',
+        ],
+      'creality_cloud' || 'creality_print' => <String>[
+          'crealitycloud://',
+          'cxcloud://',
+          'https://www.crealitycloud.com/upload-model',
+        ],
+      'flash_maker' || 'flash_studio' => <String>[
+          'flashmaker://',
+        ],
+      _ => <String>[
+          if (target.webUploadFallbackUrl != null) target.webUploadFallbackUrl!,
+        ],
+    };
+
+    if (isIosNative && candidateUrls.isNotEmpty) {
+      try {
+        final openedUrl = await _iosBridgeChannel.invokeMethod<String>(
+          'launchCandidateUrls',
+          {'urls': candidateUrls},
+        );
+        if (openedUrl != null) {
+          return BridgeDispatchResult(
+            status: DispatchStatus.launchedProtocol,
+            protocolUri: openedUrl,
+            message:
+                '$fileName "Dosyalar → iPhone\'umda → STL Bridge" klasörüne kaydedildi ve ${target.name} açıldı ($openedUrl).',
+          );
+        }
+      } catch (_) {}
+    }
+
+    for (final raw in candidateUrls) {
+      final uri = Uri.parse(raw);
+      try {
+        if (await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+          return BridgeDispatchResult(
+            status: DispatchStatus.launchedProtocol,
+            protocolUri: raw,
+            message:
+                '$fileName cihazınıza kaydedildi ve ${target.name} başlatıldı.',
+          );
+        }
+      } catch (_) {}
+    }
+
+    return shareFileToPrinterApp(
+      target: target,
+      entry: entry,
+      rawStlBytes: rawStlBytes,
+      mesh: mesh,
+      format: format,
+    );
+  }
+
+  /// Smart cross-platform primary opener:
+  /// - On iOS Native: uses Apple `UIDocumentInteractionController` (`presentOpenInMenu`) with exact
+  ///   `.stl` (`public.standard-tesselated-geometry-format`) or `.3mf` (`org.3mf.3mf`) UTI so
+  ///   installed 3D apps (like Creality Cloud) appear directly in "Open In"!
+  /// - On Android Native: uses Android `ACTION_SEND` Intent.
+  /// - On Desktop / Web: opens directly in Bambu Studio / Flash Studio via Local Bridge.
   Future<BridgeDispatchResult> launchDirectProtocol({
     required SlicerTarget target,
     required StlModelEntry entry,
@@ -108,6 +295,18 @@ class SlicerBridgeService {
     final fileName = resolveExportFileName(entry, format);
 
     if (rawStlBytes != null && mesh != null) {
+      // 1. iOS & Android Native: Open native iOS `UIDocumentInteractionController` ("Open In")
+      if (isMobileNative) {
+        return shareFileToPrinterApp(
+          target: target,
+          entry: entry,
+          rawStlBytes: rawStlBytes,
+          mesh: mesh,
+          format: format,
+          preferDirectOpenIn: true,
+        );
+      }
+
       final payload = preparePayloadBytes(
         entry: entry,
         rawStlBytes: rawStlBytes,
@@ -115,21 +314,7 @@ class SlicerBridgeService {
         format: format,
       );
 
-      // 1. On iOS / Android native app, hand pure single file to OS Document/Share Sheet
-      if (!kIsWeb &&
-          (defaultTargetPlatform == TargetPlatform.iOS ||
-              defaultTargetPlatform == TargetPlatform.android)) {
-        return shareFileToPrinterApp(
-          target: target,
-          entry: entry,
-          rawStlBytes: rawStlBytes,
-          mesh: mesh,
-          format: format,
-        );
-      }
-
-      // 2. Desktop / Web: If user selected a mobile app on PC (e.g. Bambu Handy or FlashMaker),
-      // check if its desktop counterpart (Bambu Studio / Flash Studio) can open it, or open Creality Cloud Web!
+      // 2. Desktop/Web Creality Cloud -> download + open upload page
       if (target.id == 'creality_cloud') {
         await _fileBridge.exportOrDownloadFile(
           fileName: fileName,
@@ -171,8 +356,6 @@ class SlicerBridgeService {
         );
       }
 
-      // 3. Remote Web without Local Bridge or uninstalled slicer:
-      // Avoid broken third-party URL errors by downloading the ready .3mf/.stl file cleanly
       final blocksThirdPartyUrl = target.id == 'bambu_studio' ||
           target.id == 'bambu_handy' ||
           target.id == 'flash_studio' ||
@@ -223,9 +406,7 @@ class SlicerBridgeService {
               '${target.name} protokolü tetiklendi ($uriString). Uygulama kuruluysa model otomatik yüklenecektir.',
         );
       }
-    } catch (_) {
-      // Fall through
-    }
+    } catch (_) {}
 
     return BridgeDispatchResult(
       status: DispatchStatus.failed,
@@ -235,24 +416,71 @@ class SlicerBridgeService {
     );
   }
 
-  /// Uses native Android Intent (`ACTION_SEND`) / iOS Share Sheet (`UIActivityViewController`)
-  /// with a PURE single-file `XFile` (no `text` or `subject` string attached!) so iOS/Android
-  /// recognizes the `.stl`/`.3mf` document UTI and displays Creality Cloud, Bambu, and Files.
+  /// On iOS, calls our native UIKit `UIDocumentInteractionController` (`com.stlbridge.app/ios_bridge`)
+  /// so Creality Cloud & 3D apps recognize the `.stl` / `.3mf` UTI properly without `share_plus` metadata bugs!
   Future<BridgeDispatchResult> shareFileToPrinterApp({
     required SlicerTarget target,
     required StlModelEntry entry,
     required Uint8List rawStlBytes,
     required StlMesh mesh,
     required ExportContainerFormat format,
+    bool preferDirectOpenIn = false,
   }) async {
     try {
+      // Important iOS quirk: Creality Cloud on iOS registers `.stl` (`public.standard-tesselated-geometry-format`)
+      // for "Open In", whereas it may ignore `.3mf` in Open-In!
+      final effectiveFormat =
+          (isIosNative && target.id == 'creality_cloud')
+              ? ExportContainerFormat.stl
+              : format;
+
       final payload = preparePayloadBytes(
         entry: entry,
         rawStlBytes: rawStlBytes,
         mesh: mesh,
-        format: format,
+        format: effectiveFormat,
       );
-      final fileName = resolveExportFileName(entry, format);
+      final fileName = resolveExportFileName(entry, effectiveFormat);
+
+      if (isIosNative) {
+        // Also mirror into visible Files -> STL Bridge folder so user can import from inside any app too!
+        await _fileBridge.exportOrDownloadFile(
+          fileName: fileName,
+          bytes: payload,
+          mimeType: effectiveFormat.mimeType,
+        );
+
+        final tempPath = await _fileBridge.writeTempShareFile(
+          fileName: fileName,
+          bytes: payload,
+        );
+        if (tempPath != null) {
+          final uti = effectiveFormat == ExportContainerFormat.stl
+              ? 'public.standard-tesselated-geometry-format'
+              : 'org.3mf.3mf';
+          final modeUsed = await _iosBridgeChannel.invokeMethod<String>(
+            'presentOpenIn',
+            {
+              'filePath': tempPath,
+              'uti': uti,
+              'fileName': fileName,
+              'forceActivitySheet': !preferDirectOpenIn,
+            },
+          );
+
+          final bambuIosNote = (target.id == 'bambu_handy' ||
+                  target.id == 'flash_maker')
+              ? ' (Not: ${target.name} iOS\'ta yerel .STL dilimlemez; dosyayı doğrudan bilgisayarınızdaki Bambu/Flash Studio\'da açmak için aşağıdaki "Wi-Fi ile PC\'de Aç" özelliğini kullanabilirsiniz.)'
+              : '';
+
+          return BridgeDispatchResult(
+            status: DispatchStatus.sharedViaOsSheet,
+            message: modeUsed == 'open_in_menu'
+                ? '$fileName için iOS "Uygulamayla Aç" menüsü açıldı; listeden ${target.name} uygulamasını seçin.$bambuIosNote'
+                : '$fileName hazırlandı (aynı zamanda iPhone "Dosyalar → STL Bridge" klasörüne kaydedildi). Paylaşım satırından uygulamayı seçebilirsiniz.$bambuIosNote',
+          );
+        }
+      }
 
       XFile xFile;
       if (!kIsWeb) {
@@ -260,24 +488,18 @@ class SlicerBridgeService {
           fileName: fileName,
           bytes: payload,
         );
-        if (tempPath != null) {
-          xFile = XFile(
-            tempPath,
-            name: fileName,
-            mimeType: format.mimeType,
-          );
-        } else {
-          xFile = XFile.fromData(
-            payload,
-            name: fileName,
-            mimeType: format.mimeType,
-          );
-        }
+        xFile = tempPath != null
+            ? XFile(tempPath, name: fileName, mimeType: effectiveFormat.mimeType)
+            : XFile.fromData(
+                payload,
+                name: fileName,
+                mimeType: effectiveFormat.mimeType,
+              );
       } else {
         xFile = XFile.fromData(
           payload,
           name: fileName,
-          mimeType: format.mimeType,
+          mimeType: effectiveFormat.mimeType,
         );
       }
 
@@ -328,7 +550,7 @@ class SlicerBridgeService {
         savedPath: savedLocation,
         message: kIsWeb
             ? '$fileName tarayıcı üzerinden indirildi. İndirilen dosyaya çift tıklayarak dilimleyicinizde açabilirsiniz.'
-            : '$fileName kaydedildi (iPhone Dosyalar -> STL Bridge klasöründen de erişebilirsiniz): ${savedLocation ?? fileName}',
+            : '$fileName kaydedildi ("Dosyalar → iPhone\'umda → STL Bridge" klasöründen erişebilirsiniz).',
       );
     } catch (e) {
       return BridgeDispatchResult(

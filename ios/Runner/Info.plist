@@ -47,13 +47,62 @@
 	<true/>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
-		<string>bambustudio</string>
+		<string>bambulab</string>
 		<string>bambuhandy</string>
-		<string>orcaslicer</string>
-		<string>crealityprint</string>
+		<string>bambustudio</string>
 		<string>crealitycloud</string>
+		<string>cxcloud</string>
+		<string>crealityprint</string>
+		<string>flashmaker</string>
+		<string>orcaslicer</string>
 		<string>prusaslicer</string>
 		<string>cura</string>
+	</array>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>3D STL Mesh</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.standard-tesselated-geometry-format</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>3D Manufacturing Format (3MF)</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>org.3mf.3mf</string>
+			</array>
+		</dict>
+	</array>
+	<key>UTImportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>org.3mf.3mf</string>
+			<key>UTTypeDescription</key>
+			<string>3D Manufacturing Format</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+				<string>public.archive</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>3mf</string>
+				</array>
+				<key>public.mime-type</key>
+				<string>model/3mf</string>
+			</dict>
+		</dict>
 	</array>
 	<key>UIFileSharingEnabled</key>
 	<true/>
@@ -61,5 +110,12 @@
 	<true/>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>STL ve 3D model dosyalarını seçip yükleyebilmek için erişim gereklidir.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Aynı Wi-Fi ağındaki bilgisayarınızda açık olan Bambu Studio veya Flash Studio dilimleyicisine doğrudan model göndermek için yerel ağ erişimi kullanılır.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 </dict>
 </plist>
