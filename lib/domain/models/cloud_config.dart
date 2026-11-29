@@ -5,12 +5,28 @@ class CloudBackendConfig {
     required this.r2WorkerUrl,
   });
 
-  /// Defaults can be injected at compile time via `--dart-define` OR configured live in the app UI.
+  static const String defaultSupabaseUrl =
+      'https://cnryjkribhafttkdppgx.supabase.co';
+  static const String defaultSupabaseAnonKey =
+      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImNucnlqa3JpYmhhZnR0a2RwcGd4Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU5MzY1OTUsImV4cCI6MjExMTUxMjU5NX0.kmXJWZRsww5hVs_Klv4LNIVY2BpnBpdkFQqSMHIoqnQ';
+  static const String defaultR2WorkerUrl =
+      'https://stl-bridge-r2-worker.huseyincanli20-stl.workers.dev';
+
+  /// Uses `--dart-define` overrides if passed, otherwise connects automatically to the live Supabase + R2 backend.
   factory CloudBackendConfig.fromEnvironment() {
     return const CloudBackendConfig(
-      supabaseUrl: String.fromEnvironment('SUPABASE_URL'),
-      supabaseAnonKey: String.fromEnvironment('SUPABASE_ANON_KEY'),
-      r2WorkerUrl: String.fromEnvironment('R2_WORKER_URL'),
+      supabaseUrl: String.fromEnvironment(
+        'SUPABASE_URL',
+        defaultValue: defaultSupabaseUrl,
+      ),
+      supabaseAnonKey: String.fromEnvironment(
+        'SUPABASE_ANON_KEY',
+        defaultValue: defaultSupabaseAnonKey,
+      ),
+      r2WorkerUrl: String.fromEnvironment(
+        'R2_WORKER_URL',
+        defaultValue: defaultR2WorkerUrl,
+      ),
     );
   }
 

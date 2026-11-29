@@ -54,11 +54,7 @@ class SupabaseCloudService {
   }
 
   Future<void> clearConfig() async {
-    _config = const CloudBackendConfig(
-      supabaseUrl: '',
-      supabaseAnonKey: '',
-      r2WorkerUrl: '',
-    );
+    _config = CloudBackendConfig.fromEnvironment();
     _session = null;
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_configPrefsKey);
