@@ -437,23 +437,22 @@ class _SendToSlicerSheetState extends State<SendToSlicerSheet> {
                   spacing: 10,
                   runSpacing: 10,
                   children: [
-                    if (_selectedTarget.supportsCustomScheme)
-                      FilledButton.icon(
-                        style: FilledButton.styleFrom(
-                          backgroundColor: _selectedTarget.accentColor,
-                          foregroundColor: Colors.black,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 13,
-                          ),
-                        ),
-                        onPressed: _busy ? null : _handleProtocolLaunch,
-                        icon: const Icon(Icons.open_in_new_rounded),
-                        label: Text(
-                          '${_selectedTarget.name} İçinde Doğrudan Aç',
-                          style: const TextStyle(fontWeight: FontWeight.bold),
+                    FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: _selectedTarget.accentColor,
+                        foregroundColor: Colors.black,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 13,
                         ),
                       ),
+                      onPressed: _busy ? null : _handleProtocolLaunch,
+                      icon: const Icon(Icons.open_in_new_rounded),
+                      label: Text(
+                        '${_selectedTarget.name} İçinde Doğrudan Aç',
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                    ),
                     FilledButton.tonalIcon(
                       style: FilledButton.styleFrom(
                         padding: const EdgeInsets.symmetric(

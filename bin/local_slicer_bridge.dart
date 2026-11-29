@@ -7,7 +7,7 @@ import 'package:path/path.dart' as p;
 /// Lightweight localhost companion bridge (127.0.0.1:17580) that allows the
 /// Chrome web app to hand `.3mf` and `.stl` files directly to installed desktop
 /// slicers (Bambu Studio, Flash Studio Desktop, Creality Print, OrcaSlicer, PrusaSlicer)
-/// bypassing Bambu Studio's MakerWorld-only URL domain restriction.
+/// with visible foreground window activation (`SW_SHOWNORMAL`).
 Future<void> main(List<String> args) async {
   const port = 17580;
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
@@ -42,9 +42,24 @@ Future<void> main(List<String> args) async {
 
     if (req.method == 'POST' && req.uri.path == '/open-in-slicer') {
       try {
-        final targetId = req.uri.queryParameters['target'] ?? 'bambu_studio';
+        final targetId = req.uri.queryParameters['target'] ?? '';
         final rawName = req.uri.queryParameters['filename'] ?? 'model.3mf';
         final safeName = rawName.replaceAll(RegExp(r'[^\w\.\-]'), '_');
+
+        // Only desktop slicers should be launched on the desktop OS
+        if (!_desktopTargetIds.contains(targetId)) {
+          req.response
+            ..statusCode = HttpStatus.notFound
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode({
+                'ok': false,
+                'error': 'Target $targetId is a mobile/cloud app, not a desktop slicer',
+              }),
+            );
+          await req.response.close();
+          continue;
+        }
 
         final builder = BytesBuilder(copy: false);
         await for (final chunk in req) {
@@ -70,11 +85,8 @@ Future<void> main(List<String> args) async {
 
         final exePath = _findExecutable(targetId);
         if (exePath != null) {
-          await Process.start(
-            exePath,
-            [savedFile.path],
-            mode: ProcessStartMode.detached,
-          );
+          await _launchVisibleGuiApp(exePath: exePath, filePath: savedFile.path);
+          stdout.writeln('[Bridge] Launched $exePath -> ${savedFile.path}');
           req.response
             ..statusCode = HttpStatus.ok
             ..headers.contentType = ContentType.json
@@ -85,32 +97,19 @@ Future<void> main(List<String> args) async {
                 'file': savedFile.path,
               }),
             );
-        } else if (Platform.isWindows) {
-          // Fallback to OS default file association for .3mf / .stl
-          await Process.start(
-            'cmd',
-            ['/c', 'start', '', savedFile.path],
-            mode: ProcessStartMode.detached,
-          );
-          req.response
-            ..statusCode = HttpStatus.ok
-            ..headers.contentType = ContentType.json
-            ..write(
-              jsonEncode({
-                'ok': true,
-                'exe': 'Windows Varsayılan Slicer',
-                'file': savedFile.path,
-              }),
-            );
         } else {
           req.response
             ..statusCode = HttpStatus.notFound
             ..headers.contentType = ContentType.json
             ..write(
-              jsonEncode({'ok': false, 'error': 'Slicer executable not found'}),
+              jsonEncode({
+                'ok': false,
+                'error': 'Target desktop slicer ($targetId) is not installed on this PC',
+              }),
             );
         }
       } catch (e) {
+        stderr.writeln('[Bridge Error] $e');
         req.response
           ..statusCode = HttpStatus.internalServerError
           ..headers.contentType = ContentType.json
@@ -125,12 +124,44 @@ Future<void> main(List<String> args) async {
   }
 }
 
+/// IMPORTANT: Dart's `ProcessStartMode.detached` on Windows passes `SW_HIDE` in Win32
+/// `STARTUPINFO`, causing wxWidgets apps (Bambu Studio, Flash Studio) to spawn invisible!
+/// Using PowerShell `Start-Process -WindowStyle Normal` invokes `ShellExecuteExW` with
+/// `SW_SHOWNORMAL`, opening the slicer visibly in the foreground.
+Future<void> _launchVisibleGuiApp({
+  required String exePath,
+  required String filePath,
+}) async {
+  if (Platform.isWindows) {
+    final psExe = exePath.replaceAll("'", "''");
+    final psFile = filePath.replaceAll("'", "''");
+    final script =
+        "Start-Process -FilePath '$psExe' -ArgumentList '\"$psFile\"' -WindowStyle Normal";
+    await Process.run(
+      'powershell',
+      ['-NoProfile', '-NonInteractive', '-Command', script],
+    );
+  } else if (Platform.isMacOS) {
+    await Process.run('open', ['-a', exePath, filePath]);
+  } else {
+    await Process.start(exePath, [filePath]);
+  }
+}
+
 void _addCorsHeaders(HttpResponse res) {
   res.headers.set('Access-Control-Allow-Origin', '*');
   res.headers.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.headers.set('Access-Control-Allow-Headers', '*');
   res.headers.set('Access-Control-Allow-Private-Network', 'true');
 }
+
+const Set<String> _desktopTargetIds = {
+  'bambu_studio',
+  'flash_studio',
+  'creality_print',
+  'orca_slicer',
+  'prusa_cura',
+};
 
 Map<String, List<String>> get _candidatePaths {
   final localApp = Platform.environment['LOCALAPPDATA'] ?? '';

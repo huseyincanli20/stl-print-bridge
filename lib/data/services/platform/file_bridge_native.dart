@@ -92,6 +92,17 @@ class _NativeFileBridge implements PlatformFileBridge {
       return null;
     }
 
+    const desktopIds = {
+      'bambu_studio',
+      'flash_studio',
+      'creality_print',
+      'orca_slicer',
+      'prusa_cura',
+    };
+    if (!desktopIds.contains(targetId)) {
+      return null;
+    }
+
     final filePath = await writeTempShareFile(
       fileName: fileName,
       bytes: bytes,
@@ -100,25 +111,21 @@ class _NativeFileBridge implements PlatformFileBridge {
 
     if (Platform.isWindows) {
       final exe = _findWindowsSlicerExe(targetId);
-      if (exe != null) {
-        await Process.start(exe, [filePath], mode: ProcessStartMode.detached);
-        return exe;
-      }
-      await Process.start(
-        'cmd',
-        ['/c', 'start', '', filePath],
-        mode: ProcessStartMode.detached,
+      if (exe == null) return null;
+      final psExe = exe.replaceAll("'", "''");
+      final psFile = filePath.replaceAll("'", "''");
+      final cmd =
+          "Start-Process -FilePath '$psExe' -ArgumentList '\"$psFile\"' -WindowStyle Normal";
+      await Process.run(
+        'powershell',
+        ['-NoProfile', '-NonInteractive', '-Command', cmd],
       );
-      return 'Windows Varsayılan Uygulaması';
+      return exe;
     } else if (Platform.isMacOS) {
-      await Process.start('open', [filePath], mode: ProcessStartMode.detached);
+      await Process.run('open', [filePath]);
       return 'macOS Open';
     } else {
-      await Process.start(
-        'xdg-open',
-        [filePath],
-        mode: ProcessStartMode.detached,
-      );
+      await Process.start('xdg-open', [filePath]);
       return 'Linux xdg-open';
     }
   }
