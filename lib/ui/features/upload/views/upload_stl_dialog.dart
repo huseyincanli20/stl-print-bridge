@@ -242,9 +242,10 @@ class _UploadStlDialogState extends State<UploadStlDialog> {
                                         CrossAxisAlignment.stretch,
                                     children: [
                                       SizedBox(
-                                        height: 190,
+                                        height: 270,
                                         child: StlMeshViewer(
                                           mesh: _previewMesh!,
+                                          modelTitle: _pickedFileName,
                                         ),
                                       ),
                                       const SizedBox(height: 10),

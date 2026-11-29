@@ -24,6 +24,9 @@ void main() {
       expect(mesh.depthMm, closeTo(20.0, 0.01));
       expect(mesh.heightMm, closeTo(20.0, 0.01));
       expect(mesh.volumeCm3, greaterThan(7.0));
+      expect(mesh.surfaceAreaCm2, greaterThan(20.0));
+      expect(mesh.estimatedLayerCount, 100);
+      expect(mesh.formattedPrintTime, isNotEmpty);
     });
 
     test('parses ASCII STL format', () {
