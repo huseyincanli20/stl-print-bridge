@@ -49,7 +49,14 @@ import UIKit
         result(nil)
         return
       }
-      launchFirstAvailableUrl(candidates: urls, index: 0, result: result)
+      let universalLinks = (args["universalLinks"] as? [String]) ?? []
+      launchFirstAvailableApp(
+        schemeUrls: urls,
+        universalLinks: universalLinks,
+        schemeIndex: 0,
+        universalIndex: 0,
+        result: result
+      )
 
     default:
       result(FlutterMethodNotImplemented)
@@ -92,14 +99,12 @@ import UIKit
         }
         self.docController = controller
 
-        // Queries iOS Launch Services specifically for 3D/CAD apps supporting .stl / .3mf (e.g. Creality Cloud)
         if controller.presentOpenInMenu(from: anchor, in: topVC.view, animated: true) {
           result("open_in_menu")
           return
         }
       }
 
-      // Fallback: Pure raw file NSURL (avoids share_plus LPLinkMetadata filename stripping bug)
       let activityVC = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
       if let popover = activityVC.popoverPresentationController {
         popover.sourceView = topVC.view
@@ -111,39 +116,79 @@ import UIKit
     }
   }
 
-  private func launchFirstAvailableUrl(
-    candidates: [String],
-    index: Int,
+  /// Tries custom URI schemes directly via `UIApplication.shared.open` (without failing on `canOpenURL`
+  /// privacy filters) and then tries Apple Universal Links with `.universalLinksOnly: true` so native
+  /// apps like Bambu Handy (`https://makerworld.com/...`) wake up directly instead of opening Safari!
+  private func launchFirstAvailableApp(
+    schemeUrls: [String],
+    universalLinks: [String],
+    schemeIndex: Int,
+    universalIndex: Int,
     result: @escaping FlutterResult
   ) {
-    if index >= candidates.count {
-      result(nil)
-      return
-    }
-
-    let raw = candidates[index]
-    guard let url = URL(string: raw) else {
-      launchFirstAvailableUrl(candidates: candidates, index: index + 1, result: result)
-      return
-    }
-
-    let scheme = (url.scheme ?? "").lowercased()
-    let isHttp = (scheme == "http" || scheme == "https")
-
-    DispatchQueue.main.async { [weak self] in
-      if !isHttp && !UIApplication.shared.canOpenURL(url) {
-        self?.launchFirstAvailableUrl(candidates: candidates, index: index + 1, result: result)
+    if schemeIndex < schemeUrls.count {
+      let raw = schemeUrls[schemeIndex]
+      guard let url = URL(string: raw) else {
+        launchFirstAvailableApp(
+          schemeUrls: schemeUrls,
+          universalLinks: universalLinks,
+          schemeIndex: schemeIndex + 1,
+          universalIndex: universalIndex,
+          result: result
+        )
         return
       }
 
-      UIApplication.shared.open(url, options: [:]) { success in
-        if success {
-          result(raw)
-        } else {
-          self?.launchFirstAvailableUrl(candidates: candidates, index: index + 1, result: result)
+      DispatchQueue.main.async { [weak self] in
+        UIApplication.shared.open(url, options: [:]) { success in
+          if success {
+            result(raw)
+          } else {
+            self?.launchFirstAvailableApp(
+              schemeUrls: schemeUrls,
+              universalLinks: universalLinks,
+              schemeIndex: schemeIndex + 1,
+              universalIndex: universalIndex,
+              result: result
+            )
+          }
         }
       }
+      return
     }
+
+    if universalIndex < universalLinks.count {
+      let raw = universalLinks[universalIndex]
+      guard let url = URL(string: raw) else {
+        launchFirstAvailableApp(
+          schemeUrls: schemeUrls,
+          universalLinks: universalLinks,
+          schemeIndex: schemeIndex,
+          universalIndex: universalIndex + 1,
+          result: result
+        )
+        return
+      }
+
+      DispatchQueue.main.async { [weak self] in
+        UIApplication.shared.open(url, options: [.universalLinksOnly: true]) { success in
+          if success {
+            result(raw)
+          } else {
+            self?.launchFirstAvailableApp(
+              schemeUrls: schemeUrls,
+              universalLinks: universalLinks,
+              schemeIndex: schemeIndex,
+              universalIndex: universalIndex + 1,
+              result: result
+            )
+          }
+        }
+      }
+      return
+    }
+
+    result(nil)
   }
 
   private func topMostViewController() -> UIViewController? {

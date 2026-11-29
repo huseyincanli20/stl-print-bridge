@@ -220,43 +220,57 @@ class SlicerBridgeService {
       mimeType: format.mimeType,
     );
 
-    final candidateUrls = switch (target.id) {
+    final schemeCandidates = switch (target.id) {
       'bambu_handy' || 'bambu_studio' => <String>[
+          'bambulab://bbl/home',
+          'bambulab://bbl',
           'bambulab://',
+          'makerworld://',
+          'bbl://',
           'bambuhandy://',
-          'https://makerworld.com/en',
         ],
       'creality_cloud' || 'creality_print' => <String>[
           'crealitycloud://',
           'cxcloud://',
-          'https://www.crealitycloud.com/upload-model',
         ],
       'flash_maker' || 'flash_studio' => <String>[
           'flashmaker://',
         ],
-      _ => <String>[
-          if (target.webUploadFallbackUrl != null) target.webUploadFallbackUrl!,
-        ],
+      _ => const <String>[],
     };
 
-    if (isIosNative && candidateUrls.isNotEmpty) {
+    final universalLinkCandidates = switch (target.id) {
+      'bambu_handy' || 'bambu_studio' => <String>[
+          'https://makerworld.com/en',
+        ],
+      'creality_cloud' || 'creality_print' => <String>[
+          'https://www.crealitycloud.com/upload-model',
+        ],
+      _ => const <String>[],
+    };
+
+    if (isIosNative &&
+        (schemeCandidates.isNotEmpty || universalLinkCandidates.isNotEmpty)) {
       try {
         final openedUrl = await _iosBridgeChannel.invokeMethod<String>(
           'launchCandidateUrls',
-          {'urls': candidateUrls},
+          {
+            'urls': schemeCandidates,
+            'universalLinks': universalLinkCandidates,
+          },
         );
         if (openedUrl != null) {
           return BridgeDispatchResult(
             status: DispatchStatus.launchedProtocol,
             protocolUri: openedUrl,
             message:
-                '$fileName "Dosyalar → iPhone\'umda → STL Bridge" klasörüne kaydedildi ve ${target.name} açıldı ($openedUrl).',
+                '$fileName "Dosyalar → iPhone\'umda → STL Bridge" klasörüne kaydedildi ve ${target.name} doğrudan açıldı!',
           );
         }
       } catch (_) {}
     }
 
-    for (final raw in candidateUrls) {
+    for (final raw in [...schemeCandidates, ...universalLinkCandidates]) {
       final uri = Uri.parse(raw);
       try {
         if (await launchUrl(uri, mode: LaunchMode.externalApplication)) {
@@ -295,8 +309,22 @@ class SlicerBridgeService {
     final fileName = resolveExportFileName(entry, format);
 
     if (rawStlBytes != null && mesh != null) {
-      // 1. iOS & Android Native: Open native iOS `UIDocumentInteractionController` ("Open In")
+      // 1. iOS & Android Native:
       if (isMobileNative) {
+        // IMPORTANT: Bambu Handy on iOS/Android has NO local STL/3MF Open-In handler (only MakerWorld cloud or Bambu Studio PC can slice).
+        // So when user taps the primary button on Bambu Handy:
+        //  a) Try sending directly over Wi-Fi to Bambu Studio on their PC (1.8s fast check) AND launch Bambu Handy on phone!
+        //  b) If PC is not reachable, save .stl/.3mf to "Dosyalar -> STL Bridge" and open MakerWorld Cloud Slicer Upload / Bambu Handy!
+        if (target.id == 'bambu_handy') {
+          return _handleSmartMobileBambuHandy(
+            target: target,
+            entry: entry,
+            rawStlBytes: rawStlBytes,
+            mesh: mesh,
+            format: format,
+          );
+        }
+
         return shareFileToPrinterApp(
           target: target,
           entry: entry,
@@ -413,6 +441,116 @@ class SlicerBridgeService {
       protocolUri: uriString,
       message:
           '${target.name} bu cihazda algılanamadı. ".${format.extension.toUpperCase()} Olarak İndir" butonunu kullanabilirsiniz.',
+    );
+  }
+
+  Future<BridgeDispatchResult> _handleSmartMobileBambuHandy({
+    required SlicerTarget target,
+    required StlModelEntry entry,
+    required Uint8List rawStlBytes,
+    required StlMesh mesh,
+    required ExportContainerFormat format,
+  }) async {
+    final payload = preparePayloadBytes(
+      entry: entry,
+      rawStlBytes: rawStlBytes,
+      mesh: mesh,
+      format: format,
+    );
+    final fileName = resolveExportFileName(entry, format);
+
+    // Always save both .stl and selected format into iPhone Files -> STL Bridge
+    await _fileBridge.exportOrDownloadFile(
+      fileName: fileName,
+      bytes: payload,
+      mimeType: format.mimeType,
+    );
+    final stlFileName = resolveExportFileName(entry, ExportContainerFormat.stl);
+    if (stlFileName != fileName) {
+      await _fileBridge.exportOrDownloadFile(
+        fileName: stlFileName,
+        bytes: rawStlBytes,
+        mimeType: ExportContainerFormat.stl.mimeType,
+      );
+    }
+
+    // Step 1: Fast 2.2s check — if PC Bambu Studio Wi-Fi bridge is reachable, open model on PC Bambu Studio AND wake Bambu Handy on iPhone!
+    final savedIp = (await getSavedPcLanIp()).trim();
+    if (savedIp.isNotEmpty) {
+      try {
+        final uri = Uri.parse(
+          'http://$savedIp:17580/open-in-slicer'
+          '?target=bambu_studio'
+          '&filename=${Uri.encodeQueryComponent(fileName)}',
+        );
+        final resp = await _http
+            .post(
+              uri,
+              headers: const {'Content-Type': 'application/octet-stream'},
+              body: payload,
+            )
+            .timeout(const Duration(milliseconds: 2200));
+
+        if (resp.statusCode == 200) {
+          await launchCompanionMobileApp(
+            target: target,
+            entry: entry,
+            rawStlBytes: rawStlBytes,
+            mesh: mesh,
+            format: format,
+          );
+          return BridgeDispatchResult(
+            status: DispatchStatus.launchedDirectBridge,
+            message:
+                '$fileName Wi-Fi ile bilgisayarınızdaki Bambu Studio\'da açıldı ve telefonunuzda Bambu Handy başlatıldı! Bilgisayarda "Print Plate" dediğiniz anda baskıyı Bambu Handy\'den takip edebilirsiniz.',
+          );
+        }
+      } catch (_) {
+        // PC not reachable right now; proceed to phone-only Bambu Handy + MakerWorld Cloud Slicer flow!
+      }
+    }
+
+    // Step 2: PC is off or away — launch Bambu Handy natively (or MakerWorld Cloud Slicer if requested)
+    final launchedApp = await launchCompanionMobileApp(
+      target: target,
+      entry: entry,
+      rawStlBytes: rawStlBytes,
+      mesh: mesh,
+      format: format,
+    );
+    if (launchedApp.status == DispatchStatus.launchedProtocol) {
+      return BridgeDispatchResult(
+        status: DispatchStatus.launchedProtocol,
+        protocolUri: launchedApp.protocolUri,
+        message:
+            'Bambu Handy açıldı ve "$stlFileName" dosyası iPhone "Dosyalar → STL Bridge" klasörüne kaydedildi. '
+            '(Bilgisayar olmadan doğrudan telefondan dilimlemek için alttaki "MakerWorld Bulut Dilimleyiciye Yükle" butonunu kullanabilirsiniz.)',
+      );
+    }
+    return launchedApp;
+  }
+
+  /// Opens MakerWorld mobile upload page after saving `.stl` into `Dosyalar -> STL Bridge`
+  /// so Bambu's official cloud servers slice the STL for printing inside Bambu Handy without a PC!
+  Future<BridgeDispatchResult> openMakerWorldCloudSlicerUpload({
+    required StlModelEntry entry,
+    required Uint8List rawStlBytes,
+  }) async {
+    final stlFileName = resolveExportFileName(entry, ExportContainerFormat.stl);
+    await _fileBridge.exportOrDownloadFile(
+      fileName: stlFileName,
+      bytes: rawStlBytes,
+      mimeType: ExportContainerFormat.stl.mimeType,
+    );
+
+    final uploadUri = Uri.parse('https://makerworld.com/en/my/models/upload');
+    await launchUrl(uploadUri, mode: LaunchMode.externalApplication);
+
+    return BridgeDispatchResult(
+      status: DispatchStatus.fallbackUsed,
+      message:
+          '"$stlFileName" iPhone "Dosyalar → iPhone\'umda → STL Bridge" klasörüne kaydedildi ve MakerWorld Bulut Yükleme sayfası açıldı. '
+          'Dosyayı "Private (Gizli)" olarak yüklediğinizde Bambu bulutu otomatik dilimler ve Bambu Handy "Modellerim" sekmesinden tek dokunuşla yazdırabilirsiniz.',
     );
   }
 

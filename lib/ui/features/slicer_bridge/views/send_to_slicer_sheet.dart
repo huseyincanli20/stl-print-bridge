@@ -193,6 +193,39 @@ class _SendToSlicerSheetState extends State<SendToSlicerSheet> {
     }
   }
 
+  Future<void> _handleMakerWorldUpload() async {
+    setState(() {
+      _busy = true;
+      _lastResult = null;
+    });
+
+    try {
+      final bytes = await widget.viewModel.loadStlBytes(widget.entry);
+      final result = await widget.viewModel.bridgeService
+          .openMakerWorldCloudSlicerUpload(
+        entry: widget.entry,
+        rawStlBytes: bytes,
+      );
+      await widget.viewModel.recordDispatch(widget.entry.id);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _lastResult = result;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _lastResult = BridgeDispatchResult(
+            status: DispatchStatus.failed,
+            message: 'MakerWorld açılırken hata: $e',
+          );
+        });
+      }
+    }
+  }
+
   Future<void> _handleOsShare() async {
     setState(() {
       _busy = true;
@@ -643,11 +676,27 @@ class _SendToSlicerSheetState extends State<SendToSlicerSheet> {
                       icon: const Icon(Icons.open_in_new_rounded),
                       label: Text(
                         _isMobileNative
-                            ? 'Uygulamayla Aç (${_selectedTarget.name})'
+                            ? (_selectedTarget.id == 'bambu_handy'
+                                ? 'Bambu Handy / Studio\'ya Gönder'
+                                : 'Uygulamayla Aç (${_selectedTarget.name})')
                             : '${_selectedTarget.name} İçinde Doğrudan Aç',
                         style: const TextStyle(fontWeight: FontWeight.bold),
                       ),
                     ),
+                    if (_isMobileNative && _selectedTarget.id == 'bambu_handy')
+                      FilledButton.tonalIcon(
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 13,
+                          ),
+                        ),
+                        onPressed: _busy ? null : _handleMakerWorldUpload,
+                        icon: const Icon(Icons.cloud_upload_rounded),
+                        label: const Text(
+                          'MakerWorld Bulutta Dilimle (PC\'siz Baskı)',
+                        ),
+                      ),
                     if (_isMobileNative)
                       FilledButton.tonalIcon(
                         style: FilledButton.styleFrom(
@@ -659,7 +708,7 @@ class _SendToSlicerSheetState extends State<SendToSlicerSheet> {
                         onPressed: _busy ? null : _handleLaunchMobileApp,
                         icon: const Icon(Icons.launch_rounded),
                         label: Text(
-                          '${_selectedTarget.name} Uygulamasını Başlat',
+                          '${_selectedTarget.name} Uygulamasını Aç',
                         ),
                       ),
                     FilledButton.tonalIcon(

@@ -48,6 +48,8 @@
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>bambulab</string>
+		<string>bbl</string>
+		<string>makerworld</string>
 		<string>bambuhandy</string>
 		<string>bambustudio</string>
 		<string>crealitycloud</string>
