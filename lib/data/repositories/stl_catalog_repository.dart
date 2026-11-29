@@ -6,37 +6,68 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../domain/models/stl_mesh.dart';
 import '../../domain/models/stl_model_entry.dart';
 import '../../domain/services/stl_parser.dart';
+import '../../domain/services/threemf_packager.dart';
+import '../services/cloudflare_r2_service.dart';
 import '../services/platform/file_bridge.dart';
+import '../services/supabase_service.dart';
 
 class StlCatalogRepository {
   StlCatalogRepository({
     required PlatformFileBridge fileBridge,
+    SupabaseCloudService? supabaseService,
+    CloudflareR2StorageService? r2StorageService,
     StlParser? stlParser,
+    ThreeMfPackager? threeMfPackager,
   })  : _fileBridge = fileBridge,
-        _stlParser = stlParser ?? const StlParser();
+        _supabase = supabaseService,
+        _r2 = r2StorageService,
+        _stlParser = stlParser ?? const StlParser(),
+        _threeMfPackager = threeMfPackager ?? const ThreeMfPackager();
 
   static const String _catalogPrefsKey = 'stl_bridge_catalog_v2';
 
   final PlatformFileBridge _fileBridge;
+  final SupabaseCloudService? _supabase;
+  final CloudflareR2StorageService? _r2;
   final StlParser _stlParser;
+  final ThreeMfPackager _threeMfPackager;
 
   final Map<String, StlMesh> _meshCache = {};
   List<StlModelEntry> _entries = [];
+
+  bool get _isCloudActive => _supabase != null && _supabase.isCloudEnabled;
 
   Future<List<StlModelEntry>> loadCatalog() async {
     final prefs = await SharedPreferences.getInstance();
     final rawJson = prefs.getString(_catalogPrefsKey);
 
+    List<StlModelEntry> localEntries;
     if (rawJson != null && rawJson.isNotEmpty) {
       final decoded = jsonDecode(rawJson) as List<dynamic>;
-      _entries = decoded
+      localEntries = decoded
           .map((e) => StlModelEntry.fromJson(e as Map<String, dynamic>))
           .toList();
     } else {
-      _entries = await _seedInitialCatalog();
-      await _persistCatalog(prefs);
+      localEntries = await _seedInitialCatalog();
+      await _persistCatalog(prefs, localEntries);
     }
 
+    if (_isCloudActive) {
+      try {
+        final cloudEntries = await _supabase!.fetchCatalogModels();
+        // Combine cloud entries (Supabase + R2) first, keeping starter procedural presets if not duplicated
+        final cloudIds = cloudEntries.map((e) => e.id).toSet();
+        final fallbackSeeds = localEntries
+            .where((e) => !e.isCloudStored && !cloudIds.contains(e.id))
+            .toList();
+        _entries = [...cloudEntries, ...fallbackSeeds];
+        return List.unmodifiable(_entries);
+      } catch (_) {
+        // Fallback smoothly to cached/local entries if offline
+      }
+    }
+
+    _entries = localEntries;
     return List.unmodifiable(_entries);
   }
 
@@ -176,6 +207,16 @@ class StlCatalogRepository {
     if (stored != null && stored.isNotEmpty) {
       return stored;
     }
+
+    if (entry.isCloudStored && _r2 != null) {
+      final downloaded = await _r2.downloadObjectBytes(
+        fileUrl: entry.hostedFileUrl,
+        r2Key: entry.r2StlKey,
+      );
+      await _fileBridge.saveModelBytes(entry.id, downloaded);
+      return downloaded;
+    }
+
     if (entry.proceduralPresetKey != null) {
       final generated =
           ProceduralStlGenerator.generatePresetBytes(entry.proceduralPresetKey!);
@@ -216,11 +257,63 @@ class StlCatalogRepository {
       );
     }
 
-    final id = 'usr_${DateTime.now().millisecondsSinceEpoch}';
     final cleanFileName = originalFileName.toLowerCase().endsWith('.stl')
         ? originalFileName.replaceAll(RegExp(r'[^\w\.\-]'), '_')
         : '${originalFileName.replaceAll(RegExp(r'[^\w\-]'), '_')}.stl';
+    final effectiveCategory =
+        category == ModelCategory.all ? ModelCategory.accessories : category;
+    final cleanAuthor =
+        author.trim().isEmpty ? 'Benim Atölyem' : author.trim();
 
+    // Cloud Path: Upload binary .stl + auto-converted .3mf to Cloudflare R2 & metadata to Supabase PostgreSQL
+    if (_isCloudActive && _r2 != null) {
+      if (!_supabase!.isAuthenticated) {
+        throw Exception(
+          'Supabase + Cloudflare R2 bulutuna yükleme yapmak için önce "Bulut & Hesap" sekmesinden giriş yapın.',
+        );
+      }
+
+      final threeMfBytes = _threeMfPackager.packMeshTo3mf(
+        mesh: mesh,
+        title: title.trim(),
+        author: cleanAuthor,
+      );
+
+      final uploadedR2 = await _r2.uploadModelBundle(
+        fileName: cleanFileName,
+        isPublic: isPublic,
+        stlBytes: stlBytes,
+        threeMfBytes: threeMfBytes,
+      );
+
+      final cloudEntry = await _supabase.insertModelRow(
+        title: title.trim(),
+        description: description.trim(),
+        author: cleanAuthor,
+        category: effectiveCategory,
+        recommendedMaterial: recommendedMaterial,
+        isPublic: isPublic,
+        triangleCount: mesh.triangleCount,
+        widthMm: mesh.widthMm,
+        depthMm: mesh.depthMm,
+        heightMm: mesh.heightMm,
+        volumeCm3: mesh.volumeCm3,
+        estimatedGrams: mesh.estimatedPlaGrams,
+        fileSizeBytes: stlBytes.length,
+        fileName: cleanFileName,
+        r2StlKey: uploadedR2.stlKey,
+        r2ThreeMfKey: uploadedR2.threeMfKey,
+        fileUrl: uploadedR2.stlUrl,
+      );
+
+      await _fileBridge.saveModelBytes(cloudEntry.id, stlBytes);
+      _meshCache[cloudEntry.id] = mesh;
+      _entries = [cloudEntry, ..._entries];
+      return cloudEntry;
+    }
+
+    // Offline / Local Vault Fallback
+    final id = 'usr_${DateTime.now().millisecondsSinceEpoch}';
     await _fileBridge.saveModelBytes(id, stlBytes);
     _meshCache[id] = mesh;
 
@@ -228,10 +321,8 @@ class StlCatalogRepository {
       id: id,
       title: title.trim(),
       description: description.trim(),
-      author: author.trim().isEmpty ? 'Benim Atölyem' : author.trim(),
-      category: category == ModelCategory.all
-          ? ModelCategory.accessories
-          : category,
+      author: cleanAuthor,
+      category: effectiveCategory,
       recommendedMaterial: recommendedMaterial,
       isPublic: isPublic,
       isOwnedByUser: true,
@@ -246,68 +337,113 @@ class StlCatalogRepository {
       estimatedGrams: mesh.estimatedPlaGrams,
       fileSizeBytes: stlBytes.length,
       fileName: cleanFileName,
-      hostedFileUrl:
-          'https://cdn.stlprintbridge.app/vault/$id/$cleanFileName?token=signed_temp',
+      hostedFileUrl: '',
       createdAt: DateTime.now(),
     );
 
     _entries = [entry, ..._entries];
     final prefs = await SharedPreferences.getInstance();
-    await _persistCatalog(prefs);
+    await _persistLocalEntriesOnly(prefs);
     return entry;
   }
 
   Future<List<StlModelEntry>> toggleLibrarySave(String modelId) async {
+    StlModelEntry? target;
     _entries = _entries.map((item) {
       if (item.id != modelId) return item;
-      return item.copyWith(isSavedToLibrary: !item.isSavedToLibrary);
+      target = item.copyWith(isSavedToLibrary: !item.isSavedToLibrary);
+      return target!;
     }).toList();
-    final prefs = await SharedPreferences.getInstance();
-    await _persistCatalog(prefs);
+
+    if (target != null && target!.isCloudStored && _isCloudActive) {
+      await _supabase!.setSavedToLibrary(modelId, target!.isSavedToLibrary);
+    } else {
+      final prefs = await SharedPreferences.getInstance();
+      await _persistLocalEntriesOnly(prefs);
+    }
     return List.unmodifiable(_entries);
   }
 
   Future<List<StlModelEntry>> togglePublicVisibility(String modelId) async {
+    StlModelEntry? target;
     _entries = _entries.map((item) {
       if (item.id != modelId) return item;
-      return item.copyWith(isPublic: !item.isPublic);
+      target = item.copyWith(isPublic: !item.isPublic);
+      return target!;
     }).toList();
-    final prefs = await SharedPreferences.getInstance();
-    await _persistCatalog(prefs);
+
+    if (target != null && target!.isCloudStored && _isCloudActive) {
+      await _supabase!.updateModelVisibility(modelId, target!.isPublic);
+    } else {
+      final prefs = await SharedPreferences.getInstance();
+      await _persistLocalEntriesOnly(prefs);
+    }
     return List.unmodifiable(_entries);
   }
 
   Future<List<StlModelEntry>> incrementLike(String modelId) async {
+    StlModelEntry? target;
     _entries = _entries.map((item) {
       if (item.id != modelId) return item;
-      return item.copyWith(likesCount: item.likesCount + 1);
+      target = item.copyWith(likesCount: item.likesCount + 1);
+      return target!;
     }).toList();
-    final prefs = await SharedPreferences.getInstance();
-    await _persistCatalog(prefs);
+
+    if (target != null && target!.isCloudStored && _isCloudActive) {
+      await _supabase!.callCounterRpc('increment_model_likes', modelId);
+    } else {
+      final prefs = await SharedPreferences.getInstance();
+      await _persistLocalEntriesOnly(prefs);
+    }
     return List.unmodifiable(_entries);
   }
 
   Future<List<StlModelEntry>> incrementDispatchCount(String modelId) async {
+    StlModelEntry? target;
     _entries = _entries.map((item) {
       if (item.id != modelId) return item;
-      return item.copyWith(downloadsCount: item.downloadsCount + 1);
+      target = item.copyWith(downloadsCount: item.downloadsCount + 1);
+      return target!;
     }).toList();
-    final prefs = await SharedPreferences.getInstance();
-    await _persistCatalog(prefs);
+
+    if (target != null && target!.isCloudStored && _isCloudActive) {
+      await _supabase!.callCounterRpc('increment_model_downloads', modelId);
+    } else {
+      final prefs = await SharedPreferences.getInstance();
+      await _persistLocalEntriesOnly(prefs);
+    }
     return List.unmodifiable(_entries);
   }
 
   Future<List<StlModelEntry>> deleteUserModel(String modelId) async {
+    final removed = _entries.where((e) => e.id == modelId).firstOrNull;
     _entries = _entries.where((e) => e.id != modelId).toList();
     _meshCache.remove(modelId);
     await _fileBridge.deleteModelBytes(modelId);
-    final prefs = await SharedPreferences.getInstance();
-    await _persistCatalog(prefs);
+
+    if (removed != null && removed.isCloudStored && _isCloudActive) {
+      await _r2?.deleteModelBundle(
+        stlKey: removed.r2StlKey,
+        threeMfKey: removed.r2ThreeMfKey,
+      );
+      await _supabase!.deleteModelRow(modelId);
+    } else {
+      final prefs = await SharedPreferences.getInstance();
+      await _persistLocalEntriesOnly(prefs);
+    }
     return List.unmodifiable(_entries);
   }
 
-  Future<void> _persistCatalog(SharedPreferences prefs) async {
-    final encoded = jsonEncode(_entries.map((e) => e.toJson()).toList());
+  Future<void> _persistLocalEntriesOnly(SharedPreferences prefs) async {
+    final localOnly = _entries.where((e) => !e.isCloudStored).toList();
+    await _persistCatalog(prefs, localOnly);
+  }
+
+  Future<void> _persistCatalog(
+    SharedPreferences prefs,
+    List<StlModelEntry> items,
+  ) async {
+    final encoded = jsonEncode(items.map((e) => e.toJson()).toList());
     await prefs.setString(_catalogPrefsKey, encoded);
   }
 }

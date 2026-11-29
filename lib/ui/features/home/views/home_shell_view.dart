@@ -5,6 +5,7 @@ import 'package:stl_print_bridge/domain/models/stl_mesh.dart';
 import 'package:stl_print_bridge/domain/models/stl_model_entry.dart';
 import 'package:stl_print_bridge/ui/features/catalog/view_models/catalog_view_model.dart';
 import 'package:stl_print_bridge/ui/features/catalog/views/model_detail_view.dart';
+import 'package:stl_print_bridge/ui/features/cloud/views/cloud_settings_tab.dart';
 import 'package:stl_print_bridge/ui/features/slicer_bridge/views/send_to_slicer_sheet.dart';
 import 'package:stl_print_bridge/ui/features/upload/views/upload_stl_dialog.dart';
 import 'package:stl_print_bridge/ui/features/viewer_3d/stl_mesh_viewer.dart';
@@ -164,21 +165,31 @@ class _HomeShellViewState extends State<HomeShellView> {
                               setState(() => _selectedTab = idx),
                           labelType: NavigationRailLabelType.all,
                           backgroundColor: const Color(0xFF0B1120),
-                          destinations: const [
-                            NavigationRailDestination(
+                          destinations: [
+                            const NavigationRailDestination(
                               icon: Icon(Icons.explore_outlined),
                               selectedIcon: Icon(Icons.explore_rounded),
                               label: Text('Topluluk'),
                             ),
-                            NavigationRailDestination(
+                            const NavigationRailDestination(
                               icon: Icon(Icons.folder_special_outlined),
                               selectedIcon: Icon(Icons.folder_special_rounded),
                               label: Text('Kütüphanem'),
                             ),
-                            NavigationRailDestination(
+                            const NavigationRailDestination(
                               icon: Icon(Icons.hub_outlined),
                               selectedIcon: Icon(Icons.hub_rounded),
                               label: Text('Yazıcı Köprüsü'),
+                            ),
+                            NavigationRailDestination(
+                              icon: Badge(
+                                isLabelVisible:
+                                    widget.viewModel.isCloudConnected,
+                                backgroundColor: const Color(0xFF10B981),
+                                child: const Icon(Icons.cloud_outlined),
+                              ),
+                              selectedIcon: const Icon(Icons.cloud_done_rounded),
+                              label: const Text('Bulut & R2'),
                             ),
                           ],
                         ),
@@ -193,21 +204,30 @@ class _HomeShellViewState extends State<HomeShellView> {
                       selectedIndex: _selectedTab,
                       onDestinationSelected: (idx) =>
                           setState(() => _selectedTab = idx),
-                      destinations: const [
-                        NavigationDestination(
+                      destinations: [
+                        const NavigationDestination(
                           icon: Icon(Icons.explore_outlined),
                           selectedIcon: Icon(Icons.explore_rounded),
                           label: 'Topluluk',
                         ),
-                        NavigationDestination(
+                        const NavigationDestination(
                           icon: Icon(Icons.folder_special_outlined),
                           selectedIcon: Icon(Icons.folder_special_rounded),
                           label: 'Kütüphanem',
                         ),
-                        NavigationDestination(
+                        const NavigationDestination(
                           icon: Icon(Icons.hub_outlined),
                           selectedIcon: Icon(Icons.hub_rounded),
                           label: 'Yazıcı Köprüsü',
+                        ),
+                        NavigationDestination(
+                          icon: Badge(
+                            isLabelVisible: widget.viewModel.isCloudConnected,
+                            backgroundColor: const Color(0xFF10B981),
+                            child: const Icon(Icons.cloud_outlined),
+                          ),
+                          selectedIcon: const Icon(Icons.cloud_done_rounded),
+                          label: 'Bulut & R2',
                         ),
                       ],
                     ),
@@ -225,6 +245,10 @@ class _HomeShellViewState extends State<HomeShellView> {
 
     if (_selectedTab == 2) {
       return const _BridgeIntegrationGuideTab();
+    }
+
+    if (_selectedTab == 3) {
+      return CloudSettingsTab(viewModel: widget.viewModel);
     }
 
     final isPersonalTab = _selectedTab == 1;

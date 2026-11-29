@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart';
 
 import 'package:stl_print_bridge/data/repositories/stl_catalog_repository.dart';
 import 'package:stl_print_bridge/data/services/slicer_bridge_service.dart';
+import 'package:stl_print_bridge/data/services/supabase_service.dart';
+import 'package:stl_print_bridge/domain/models/cloud_config.dart';
 import 'package:stl_print_bridge/domain/models/stl_mesh.dart';
 import 'package:stl_print_bridge/domain/models/stl_model_entry.dart';
 
@@ -9,11 +11,14 @@ class CatalogViewModel extends ChangeNotifier {
   CatalogViewModel({
     required StlCatalogRepository repository,
     required SlicerBridgeService bridgeService,
+    SupabaseCloudService? supabaseService,
   })  : _repository = repository,
-        _bridgeService = bridgeService;
+        _bridgeService = bridgeService,
+        _supabaseService = supabaseService;
 
   final StlCatalogRepository _repository;
   final SlicerBridgeService _bridgeService;
+  final SupabaseCloudService? _supabaseService;
 
   List<StlModelEntry> _allEntries = const [];
   ModelCategory _selectedCategory = ModelCategory.all;
@@ -26,6 +31,10 @@ class CatalogViewModel extends ChangeNotifier {
   ModelCategory get selectedCategory => _selectedCategory;
   String get searchQuery => _searchQuery;
   SlicerBridgeService get bridgeService => _bridgeService;
+  SupabaseCloudService? get supabaseService => _supabaseService;
+
+  bool get isCloudConnected => _supabaseService?.isCloudEnabled ?? false;
+  CloudUserSession? get currentSession => _supabaseService?.session;
 
   List<StlModelEntry> get communityEntries {
     return _filterList(_allEntries.where((e) => e.isPublic));
@@ -58,6 +67,7 @@ class CatalogViewModel extends ChangeNotifier {
     notifyListeners();
 
     try {
+      await _supabaseService?.initialize();
       _allEntries = await _repository.loadCatalog();
     } catch (e) {
       _errorMessage = 'Katalog yüklenirken hata oluştu: $e';
@@ -65,6 +75,61 @@ class CatalogViewModel extends ChangeNotifier {
       _isLoading = false;
       notifyListeners();
     }
+  }
+
+  Future<void> refreshCatalog() async {
+    _isLoading = true;
+    notifyListeners();
+    try {
+      _allEntries = await _repository.loadCatalog();
+    } finally {
+      _isLoading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<({bool ok, String message})> saveAndTestCloudConfig(
+    CloudBackendConfig config,
+  ) async {
+    final sb = _supabaseService;
+    if (sb == null) {
+      return (ok: false, message: 'Bulut servisi başlatılmamış.');
+    }
+    final check = await sb.testConnection(config);
+    if (check.ok) {
+      await sb.saveConfig(config);
+      await refreshCatalog();
+    }
+    notifyListeners();
+    return check;
+  }
+
+  Future<void> disconnectCloud() async {
+    await _supabaseService?.clearConfig();
+    await refreshCatalog();
+  }
+
+  Future<void> signInCloud(String email, String password) async {
+    await _supabaseService?.signIn(email: email, password: password);
+    await refreshCatalog();
+  }
+
+  Future<void> signUpCloud(
+    String email,
+    String password,
+    String displayName,
+  ) async {
+    await _supabaseService?.signUp(
+      email: email,
+      password: password,
+      displayName: displayName,
+    );
+    await refreshCatalog();
+  }
+
+  Future<void> signOutCloud() async {
+    await _supabaseService?.signOut();
+    await refreshCatalog();
   }
 
   void setCategory(ModelCategory category) {

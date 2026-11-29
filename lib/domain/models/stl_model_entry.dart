@@ -34,6 +34,8 @@ class StlModelEntry {
     required this.hostedFileUrl,
     required this.createdAt,
     this.proceduralPresetKey,
+    this.r2StlKey,
+    this.r2ThreeMfKey,
   });
 
   final String id;
@@ -58,6 +60,10 @@ class StlModelEntry {
   final String hostedFileUrl;
   final DateTime createdAt;
   final String? proceduralPresetKey;
+  final String? r2StlKey;
+  final String? r2ThreeMfKey;
+
+  bool get isCloudStored => r2StlKey != null && r2StlKey!.isNotEmpty;
 
   String get dimensionsText =>
       '${widthMm.toStringAsFixed(1)} × ${depthMm.toStringAsFixed(1)} × ${heightMm.toStringAsFixed(1)} mm';
@@ -79,6 +85,8 @@ class StlModelEntry {
     int? likesCount,
     int? downloadsCount,
     String? hostedFileUrl,
+    String? r2StlKey,
+    String? r2ThreeMfKey,
   }) {
     return StlModelEntry(
       id: id,
@@ -103,6 +111,8 @@ class StlModelEntry {
       hostedFileUrl: hostedFileUrl ?? this.hostedFileUrl,
       createdAt: createdAt,
       proceduralPresetKey: proceduralPresetKey,
+      r2StlKey: r2StlKey ?? this.r2StlKey,
+      r2ThreeMfKey: r2ThreeMfKey ?? this.r2ThreeMfKey,
     );
   }
 
@@ -130,6 +140,8 @@ class StlModelEntry {
       'hostedFileUrl': hostedFileUrl,
       'createdAt': createdAt.toIso8601String(),
       'proceduralPresetKey': proceduralPresetKey,
+      'r2StlKey': r2StlKey,
+      'r2ThreeMfKey': r2ThreeMfKey,
     };
   }
 
@@ -164,6 +176,8 @@ class StlModelEntry {
       createdAt: DateTime.tryParse(json['createdAt'] as String? ?? '') ??
           DateTime.now(),
       proceduralPresetKey: json['proceduralPresetKey'] as String?,
+      r2StlKey: json['r2StlKey'] as String?,
+      r2ThreeMfKey: json['r2ThreeMfKey'] as String?,
     );
   }
 }

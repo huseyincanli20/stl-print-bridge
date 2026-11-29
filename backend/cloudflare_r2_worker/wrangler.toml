@@ -1,0 +1,17 @@
+name = "stl-bridge-r2-worker"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+# Cloudflare Dashboard'da oluşturduğunuz R2 Bucket adını buraya bağlayın:
+[[r2_buckets]]
+binding = "STL_BUCKET"
+bucket_name = "stl-print-bridge-models"
+
+[vars]
+# Supabase Project URL (JWT doğrulaması için kullanılır)
+SUPABASE_URL = "https://YOUR_PROJECT_ID.supabase.co"
+SUPABASE_ANON_KEY = "YOUR_SUPABASE_ANON_PUBLIC_KEY"
+
+# Özel (gizli) modellerin Slicer'lara gönderilirken 15 dakikalık imzalı link üretmesi için gizli anahtar:
+# Üretimde `npx wrangler secret put SIGNING_SECRET` komutuyla tanımlamanız önerilir.
+SIGNING_SECRET = "change-this-to-a-random-32-char-secret"

@@ -8,6 +8,7 @@ import '../../domain/models/slicer_target.dart';
 import '../../domain/models/stl_mesh.dart';
 import '../../domain/models/stl_model_entry.dart';
 import '../../domain/services/threemf_packager.dart';
+import 'cloudflare_r2_service.dart';
 import 'platform/file_bridge.dart';
 
 enum DispatchStatus {
@@ -38,11 +39,14 @@ class BridgeDispatchResult {
 class SlicerBridgeService {
   SlicerBridgeService({
     required PlatformFileBridge fileBridge,
+    CloudflareR2StorageService? r2Storage,
     ThreeMfPackager? threeMfPackager,
   })  : _fileBridge = fileBridge,
+        _r2Storage = r2Storage,
         _threeMfPackager = threeMfPackager ?? const ThreeMfPackager();
 
   final PlatformFileBridge _fileBridge;
+  final CloudflareR2StorageService? _r2Storage;
   final ThreeMfPackager _threeMfPackager;
 
   String buildTargetProtocolUri({
@@ -173,8 +177,7 @@ class SlicerBridgeService {
           target.id == 'bambu_handy' ||
           target.id == 'flash_studio' ||
           target.id == 'flash_maker' ||
-          entry.hostedFileUrl.isEmpty ||
-          entry.isOwnedByUser;
+          (entry.hostedFileUrl.isEmpty && !entry.isCloudStored);
 
       if (kIsWeb && blocksThirdPartyUrl) {
         await _fileBridge.exportOrDownloadFile(
@@ -190,11 +193,21 @@ class SlicerBridgeService {
       }
     }
 
-    final uriString = buildTargetProtocolUri(
+    var uriString = buildTargetProtocolUri(
       target: target,
       entry: entry,
       format: format,
     );
+    if (entry.isCloudStored && _r2Storage != null) {
+      final targetKey = format == ExportContainerFormat.threemf
+          ? (entry.r2ThreeMfKey ?? entry.r2StlKey)
+          : entry.r2StlKey;
+      final resolvedR2Url = await _r2Storage.resolveSlicerDownloadUrl(
+        fallbackUrl: entry.hostedFileUrl,
+        r2Key: targetKey,
+      );
+      uriString = target.buildDeepLink(resolvedR2Url);
+    }
     final uri = Uri.parse(uriString);
 
     try {
