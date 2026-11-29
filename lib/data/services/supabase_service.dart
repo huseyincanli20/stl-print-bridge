@@ -45,6 +45,37 @@ class SupabaseCloudService {
         await _tryRefreshSession();
       }
     }
+
+    // Check if redirected back from Supabase email verification link (#access_token=...)
+    await _tryConsumeRedirectFragment();
+  }
+
+  Future<void> _tryConsumeRedirectFragment() async {
+    if (!_config.isConfigured) return;
+    final fragment = Uri.base.fragment;
+    if (!fragment.contains('access_token=')) return;
+
+    try {
+      final params = Uri.splitQueryString(fragment);
+      final accessToken = params['access_token'];
+      final refreshToken = params['refresh_token'] ?? '';
+      final expiresIn = int.tryParse(params['expires_in'] ?? '3600') ?? 3600;
+      if (accessToken == null || accessToken.isEmpty) return;
+
+      final userResp = await _http.get(
+        Uri.parse('${_config.normalizedSupabaseUrl}/auth/v1/user'),
+        headers: _restHeaders(bearerToken: accessToken),
+      );
+      if (userResp.statusCode == 200) {
+        final userObj = jsonDecode(userResp.body) as Map<String, dynamic>;
+        await _parseAndPersistSession({
+          'access_token': accessToken,
+          'refresh_token': refreshToken,
+          'expires_in': expiresIn,
+          'user': userObj,
+        });
+      }
+    } catch (_) {}
   }
 
   Future<void> saveConfig(CloudBackendConfig newConfig) async {
@@ -180,7 +211,18 @@ class SupabaseCloudService {
 
     final body = jsonDecode(resp.body) as Map<String, dynamic>;
     if (resp.statusCode >= 400) {
+      final code = body['error_code'] as String? ?? '';
       final msg = body['error_description'] ?? body['msg'] ?? resp.body;
+      if (code == 'invalid_credentials') {
+        throw Exception(
+          'E-posta adresi veya şifre hatalı. Lütfen kullanıcı adı yerine kayıt olduğunuz tam e-posta adresini (örn. adiniz@gmail.com) ve şifrenizi girdiğinizden emin olun.',
+        );
+      }
+      if (code == 'email_not_confirmed') {
+        throw Exception(
+          'E-posta adresiniz henüz onaylanmamış. Lütfen gelen kutunuzdaki doğrulama bağlantısına tıklayın.',
+        );
+      }
       throw Exception('Giriş başarısız: $msg');
     }
 

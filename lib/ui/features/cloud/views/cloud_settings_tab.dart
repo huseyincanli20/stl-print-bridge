@@ -19,9 +19,10 @@ class _CloudSettingsTabState extends State<CloudSettingsTab> {
 
   final _emailCtrl = TextEditingController();
   final _passwordCtrl = TextEditingController();
-  final _nameCtrl = TextEditingController(text: 'MakerTR');
+  final _nameCtrl = TextEditingController();
 
   bool _isSignUpMode = false;
+  bool _obscurePassword = true;
   bool _busyConfig = false;
   bool _busyAuth = false;
   String? _statusMessage;
@@ -34,6 +35,14 @@ class _CloudSettingsTabState extends State<CloudSettingsTab> {
     _supabaseUrlCtrl = TextEditingController(text: cfg?.supabaseUrl ?? '');
     _supabaseAnonCtrl = TextEditingController(text: cfg?.supabaseAnonKey ?? '');
     _r2WorkerCtrl = TextEditingController(text: cfg?.r2WorkerUrl ?? '');
+
+    // If user clicked an already-used confirmation link on a second device (#error_code=otp_expired)
+    final frag = Uri.base.fragment;
+    if (frag.contains('otp_expired')) {
+      _statusOk = true;
+      _statusMessage =
+          'E-posta adresiniz zaten doğrulandı! Aşağıdan e-posta adresiniz ve şifrenizle giriş yapabilirsiniz.';
+    }
   }
 
   @override
@@ -69,11 +78,19 @@ class _CloudSettingsTabState extends State<CloudSettingsTab> {
   }
 
   Future<void> _submitAuth() async {
-    if (_emailCtrl.text.trim().isEmpty || _passwordCtrl.text.length < 6) {
+    final cleanEmail = _emailCtrl.text.trim();
+    if (cleanEmail.isEmpty || !cleanEmail.contains('@')) {
       setState(() {
         _statusOk = false;
         _statusMessage =
-            'Lütfen geçerli bir e-posta ve en az 6 karakterli şifre girin.';
+            'Lütfen kullanıcı adı yerine tam e-posta adresinizi (örn. huseyincanli20@gmail.com) girin.';
+      });
+      return;
+    }
+    if (_passwordCtrl.text.length < 6) {
+      setState(() {
+        _statusOk = false;
+        _statusMessage = 'Şifreniz en az 6 karakter olmalıdır.';
       });
       return;
     }
@@ -85,10 +102,13 @@ class _CloudSettingsTabState extends State<CloudSettingsTab> {
 
     try {
       if (_isSignUpMode) {
+        final displayName = _nameCtrl.text.trim().isEmpty
+            ? cleanEmail.split('@').first
+            : _nameCtrl.text.trim();
         await widget.viewModel.signUpCloud(
-          _emailCtrl.text,
+          cleanEmail,
           _passwordCtrl.text,
-          _nameCtrl.text,
+          displayName,
         );
         if (mounted) {
           setState(() {
@@ -99,21 +119,28 @@ class _CloudSettingsTabState extends State<CloudSettingsTab> {
         }
       } else {
         await widget.viewModel.signInCloud(
-          _emailCtrl.text,
+          cleanEmail,
           _passwordCtrl.text,
         );
         if (mounted) {
           setState(() {
             _statusOk = true;
-            _statusMessage = 'Supabase oturumu açıldı, kütüphaneniz senkronize edildi.';
+            _statusMessage =
+                'Supabase oturumu açıldı, kütüphaneniz senkronize edildi.';
           });
         }
       }
     } catch (e) {
+      final errText = e.toString().replaceFirst('Exception: ', '');
       if (mounted) {
         setState(() {
-          _statusOk = false;
-          _statusMessage = e.toString().replaceFirst('Exception: ', '');
+          if (errText.startsWith('Kayıt oluşturuldu!')) {
+            _isSignUpMode = false;
+            _statusOk = true;
+          } else {
+            _statusOk = false;
+          }
+          _statusMessage = errText;
         });
       }
     } finally {
@@ -134,7 +161,6 @@ class _CloudSettingsTabState extends State<CloudSettingsTab> {
         child: ListView(
           padding: const EdgeInsets.all(20),
           children: [
-            // Header Architecture Banner
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(18),
@@ -218,7 +244,6 @@ class _CloudSettingsTabState extends State<CloudSettingsTab> {
 
             const SizedBox(height: 18),
 
-            // Account / Auth Card (when Cloud is configured)
             if (isConnected)
               Card(
                 child: Padding(
@@ -285,90 +310,118 @@ class _CloudSettingsTabState extends State<CloudSettingsTab> {
                             ),
                           ],
                         )
-                      : Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Row(
-                              children: [
-                                const Icon(
-                                  Icons.person_pin_rounded,
-                                  color: Color(0xFF38BDF8),
-                                ),
-                                const SizedBox(width: 8),
-                                Text(
-                                  _isSignUpMode
-                                      ? 'Yeni Maker Hesabı Oluştur (Supabase Auth)'
-                                      : 'Maker Hesabına Giriş Yap (Supabase Auth)',
-                                  style: const TextStyle(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.bold,
+                      : AutofillGroup(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Row(
+                                children: [
+                                  const Icon(
+                                    Icons.person_pin_rounded,
+                                    color: Color(0xFF38BDF8),
                                   ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 14),
-                            if (_isSignUpMode) ...[
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    _isSignUpMode
+                                        ? 'Yeni Maker Hesabı Oluştur (Supabase Auth)'
+                                        : 'Maker Hesabına Giriş Yap (Supabase Auth)',
+                                    style: const TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 14),
                               TextField(
-                                controller: _nameCtrl,
+                                key: const ValueKey('auth_email_field'),
+                                controller: _emailCtrl,
+                                keyboardType: TextInputType.emailAddress,
+                                autofillHints: const [AutofillHints.email],
+                                onSubmitted: (_) => _submitAuth(),
                                 decoration: const InputDecoration(
-                                  labelText: 'Tasarımcı / Kullanıcı Adı',
-                                  prefixIcon: Icon(Icons.badge_outlined),
+                                  labelText: 'E-posta Adresi',
+                                  hintText: 'ornek@gmail.com',
+                                  prefixIcon:
+                                      Icon(Icons.alternate_email_rounded),
                                 ),
                               ),
                               const SizedBox(height: 12),
-                            ],
-                            TextField(
-                              controller: _emailCtrl,
-                              keyboardType: TextInputType.emailAddress,
-                              decoration: const InputDecoration(
-                                labelText: 'E-posta Adresi',
-                                prefixIcon: Icon(Icons.alternate_email_rounded),
-                              ),
-                            ),
-                            const SizedBox(height: 12),
-                            TextField(
-                              controller: _passwordCtrl,
-                              obscureText: true,
-                              decoration: const InputDecoration(
-                                labelText: 'Şifre (en az 6 karakter)',
-                                prefixIcon: Icon(Icons.lock_outline_rounded),
-                              ),
-                            ),
-                            const SizedBox(height: 14),
-                            Row(
-                              children: [
-                                TextButton(
-                                  onPressed: () => setState(
-                                    () => _isSignUpMode = !_isSignUpMode,
-                                  ),
-                                  child: Text(
-                                    _isSignUpMode
-                                        ? 'Zaten hesabım var, Giriş Yap'
-                                        : 'Hesabınız yok mu? Ücretsiz Kayıt Ol',
+                              TextField(
+                                key: const ValueKey('auth_password_field'),
+                                controller: _passwordCtrl,
+                                obscureText: _obscurePassword,
+                                autofillHints: const [AutofillHints.password],
+                                onSubmitted: (_) => _submitAuth(),
+                                decoration: InputDecoration(
+                                  labelText: 'Şifre (en az 6 karakter)',
+                                  prefixIcon:
+                                      const Icon(Icons.lock_outline_rounded),
+                                  suffixIcon: IconButton(
+                                    tooltip: _obscurePassword
+                                        ? 'Şifreyi Göster'
+                                        : 'Şifreyi Gizle',
+                                    onPressed: () => setState(
+                                      () =>
+                                          _obscurePassword = !_obscurePassword,
+                                    ),
+                                    icon: Icon(
+                                      _obscurePassword
+                                          ? Icons.visibility_outlined
+                                          : Icons.visibility_off_outlined,
+                                    ),
                                   ),
                                 ),
-                                const Spacer(),
-                                FilledButton.icon(
-                                  onPressed: _busyAuth ? null : _submitAuth,
-                                  icon: Icon(
-                                    _isSignUpMode
-                                        ? Icons.person_add_alt_1_rounded
-                                        : Icons.login_rounded,
-                                  ),
-                                  label: Text(
-                                    _isSignUpMode ? 'Kayıt Ol' : 'Giriş Yap',
+                              ),
+                              if (_isSignUpMode) ...[
+                                const SizedBox(height: 12),
+                                TextField(
+                                  key: const ValueKey('auth_display_name_field'),
+                                  controller: _nameCtrl,
+                                  autofillHints: const [AutofillHints.nickname],
+                                  decoration: const InputDecoration(
+                                    labelText:
+                                        'Görünen Tasarımcı Adı (İsteğe Bağlı)',
+                                    hintText: 'Örn: MakerTR',
+                                    prefixIcon: Icon(Icons.badge_outlined),
                                   ),
                                 ),
                               ],
-                            ),
-                          ],
+                              const SizedBox(height: 14),
+                              Row(
+                                children: [
+                                  TextButton(
+                                    onPressed: () => setState(
+                                      () => _isSignUpMode = !_isSignUpMode,
+                                    ),
+                                    child: Text(
+                                      _isSignUpMode
+                                          ? 'Zaten hesabım var, Giriş Yap'
+                                          : 'Hesabınız yok mu? Ücretsiz Kayıt Ol',
+                                    ),
+                                  ),
+                                  const Spacer(),
+                                  FilledButton.icon(
+                                    onPressed: _busyAuth ? null : _submitAuth,
+                                    icon: Icon(
+                                      _isSignUpMode
+                                          ? Icons.person_add_alt_1_rounded
+                                          : Icons.login_rounded,
+                                    ),
+                                    label: Text(
+                                      _isSignUpMode ? 'Kayıt Ol' : 'Giriş Yap',
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
                         ),
                 ),
               ),
 
             if (isConnected) const SizedBox(height: 18),
 
-            // Connection Credentials Form
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(18),
@@ -384,7 +437,7 @@ class _CloudSettingsTabState extends State<CloudSettingsTab> {
                     ),
                     const SizedBox(height: 6),
                     const Text(
-                      'Proje içindeki backend/supabase/schema.sql ve backend/cloudflare_r2_worker kurulumunu tamamladıktan sonra uç nokta bilgilerinizi buraya girin:',
+                      'Canlı Supabase ve Cloudflare R2 adresleriniz otomatik olarak tanımlanmıştır:',
                       style: TextStyle(fontSize: 12.5, color: Colors.white60),
                     ),
                     const SizedBox(height: 14),
@@ -392,7 +445,6 @@ class _CloudSettingsTabState extends State<CloudSettingsTab> {
                       controller: _supabaseUrlCtrl,
                       decoration: const InputDecoration(
                         labelText: 'Supabase Project URL',
-                        hintText: 'https://xyzcompany.supabase.co',
                         prefixIcon: Icon(Icons.storage_rounded),
                       ),
                     ),
@@ -401,7 +453,6 @@ class _CloudSettingsTabState extends State<CloudSettingsTab> {
                       controller: _supabaseAnonCtrl,
                       decoration: const InputDecoration(
                         labelText: 'Supabase Anon (Public) Key',
-                        hintText: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...',
                         prefixIcon: Icon(Icons.vpn_key_outlined),
                       ),
                     ),
@@ -410,8 +461,6 @@ class _CloudSettingsTabState extends State<CloudSettingsTab> {
                       controller: _r2WorkerCtrl,
                       decoration: const InputDecoration(
                         labelText: 'Cloudflare R2 Worker URL',
-                        hintText:
-                            'https://stl-bridge-r2-worker.kullanici.workers.dev',
                         prefixIcon: Icon(Icons.cloud_upload_outlined),
                       ),
                     ),
@@ -421,21 +470,6 @@ class _CloudSettingsTabState extends State<CloudSettingsTab> {
                       spacing: 10,
                       runSpacing: 10,
                       children: [
-                        if (isConnected)
-                          OutlinedButton.icon(
-                            onPressed: () async {
-                              await widget.viewModel.disconnectCloud();
-                              if (mounted) {
-                                setState(() {
-                                  _statusOk = false;
-                                  _statusMessage =
-                                      'Bulut bağlantısı kaldırıldı; yerel çevrimdışı moda geçildi.';
-                                });
-                              }
-                            },
-                            icon: const Icon(Icons.link_off_rounded),
-                            label: const Text('Yerel Moda Dön'),
-                          ),
                         FilledButton.icon(
                           onPressed: _busyConfig ? null : _testAndSaveConfig,
                           icon: _busyConfig
