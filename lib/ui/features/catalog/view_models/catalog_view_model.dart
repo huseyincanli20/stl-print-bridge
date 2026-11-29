@@ -132,6 +132,10 @@ class CatalogViewModel extends ChangeNotifier {
     await refreshCatalog();
   }
 
+  Future<void> requestPasswordReset(String email) async {
+    await _supabaseService?.sendPasswordReset(email);
+  }
+
   void setCategory(ModelCategory category) {
     if (_selectedCategory == category) return;
     _selectedCategory = category;

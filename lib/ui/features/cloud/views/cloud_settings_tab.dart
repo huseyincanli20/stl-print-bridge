@@ -134,13 +134,51 @@ class _CloudSettingsTabState extends State<CloudSettingsTab> {
       final errText = e.toString().replaceFirst('Exception: ', '');
       if (mounted) {
         setState(() {
-          if (errText.startsWith('Kayıt oluşturuldu!')) {
+          if (errText.startsWith('Kayıt oluşturuldu!') ||
+              errText.startsWith('Zaten kayıtlı:')) {
             _isSignUpMode = false;
-            _statusOk = true;
+            _statusOk = errText.startsWith('Kayıt oluşturuldu!');
           } else {
             _statusOk = false;
           }
           _statusMessage = errText;
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _busyAuth = false);
+      }
+    }
+  }
+
+  Future<void> _handleForgotPassword() async {
+    final cleanEmail = _emailCtrl.text.trim();
+    if (cleanEmail.isEmpty || !cleanEmail.contains('@')) {
+      setState(() {
+        _statusOk = false;
+        _statusMessage =
+            'Şifre sıfırlama bağlantısı göndermek için önce E-posta Adresi kutusunu doldurun.';
+      });
+      return;
+    }
+    setState(() {
+      _busyAuth = true;
+      _statusMessage = null;
+    });
+    try {
+      await widget.viewModel.requestPasswordReset(cleanEmail);
+      if (mounted) {
+        setState(() {
+          _statusOk = true;
+          _statusMessage =
+              '$cleanEmail adresine şifre sıfırlama bağlantısı gönderildi.';
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _statusOk = false;
+          _statusMessage = e.toString().replaceFirst('Exception: ', '');
         });
       }
     } finally {
@@ -388,19 +426,34 @@ class _CloudSettingsTabState extends State<CloudSettingsTab> {
                                 ),
                               ],
                               const SizedBox(height: 14),
-                              Row(
+                              Wrap(
+                                alignment: WrapAlignment.spaceBetween,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                spacing: 8,
+                                runSpacing: 8,
                                 children: [
-                                  TextButton(
-                                    onPressed: () => setState(
-                                      () => _isSignUpMode = !_isSignUpMode,
-                                    ),
-                                    child: Text(
-                                      _isSignUpMode
-                                          ? 'Zaten hesabım var, Giriş Yap'
-                                          : 'Hesabınız yok mu? Ücretsiz Kayıt Ol',
-                                    ),
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      TextButton(
+                                        onPressed: () => setState(
+                                          () => _isSignUpMode = !_isSignUpMode,
+                                        ),
+                                        child: Text(
+                                          _isSignUpMode
+                                              ? 'Zaten hesabım var, Giriş Yap'
+                                              : 'Ücretsiz Kayıt Ol',
+                                        ),
+                                      ),
+                                      if (!_isSignUpMode)
+                                        TextButton(
+                                          onPressed: _busyAuth
+                                              ? null
+                                              : _handleForgotPassword,
+                                          child: const Text('Şifremi Sıfırla'),
+                                        ),
+                                    ],
                                   ),
-                                  const Spacer(),
                                   FilledButton.icon(
                                     onPressed: _busyAuth ? null : _submitAuth,
                                     icon: Icon(

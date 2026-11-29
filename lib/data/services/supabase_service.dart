@@ -167,7 +167,12 @@ class SupabaseCloudService {
     required String password,
     required String displayName,
   }) async {
-    final uri = Uri.parse('${_config.normalizedSupabaseUrl}/auth/v1/signup');
+    final callbackUrl = Uri.encodeQueryComponent(
+      '${_config.normalizedR2WorkerUrl}/auth-callback',
+    );
+    final uri = Uri.parse(
+      '${_config.normalizedSupabaseUrl}/auth/v1/signup?redirect_to=$callbackUrl',
+    );
     final resp = await _http.post(
       uri,
       headers: _restHeaders(),
@@ -180,17 +185,46 @@ class SupabaseCloudService {
 
     final body = jsonDecode(resp.body) as Map<String, dynamic>;
     if (resp.statusCode >= 400) {
-      final msg = body['msg'] ?? body['error_description'] ?? body['message'] ?? resp.body;
+      final msg =
+          body['msg'] ?? body['error_description'] ?? body['message'] ?? resp.body;
       throw Exception('Kayıt hatası: $msg');
+    }
+
+    // Supabase returns `identities: []` when the email is ALREADY registered!
+    final identities = body['identities'] as List<dynamic>?;
+    final nestedUser = body['user'] as Map<String, dynamic>?;
+    final nestedIdentities = nestedUser?['identities'] as List<dynamic>?;
+    if ((identities != null && identities.isEmpty) ||
+        (nestedIdentities != null && nestedIdentities.isEmpty)) {
+      throw Exception(
+        'Zaten kayıtlı: Bu e-posta adresi daha önce kaydedilmiş. Lütfen "Giriş Yap" modunu kullanın veya şifrenizi hatırlamıyorsanız "Şifremi Sıfırla" butonuna tıklayın.',
+      );
     }
 
     if (body['access_token'] == null) {
       throw Exception(
-        'Kayıt oluşturuldu! E-posta doğrulaması açıksa lütfen gelen kutunuzu onaylayıp giriş yapın.',
+        'Kayıt oluşturuldu! E-posta kutunuza gelen onay bağlantısına tıkladıktan sonra buradan giriş yapabilirsiniz.',
       );
     }
 
     return _parseAndPersistSession(body, fallbackName: displayName);
+  }
+
+  Future<void> sendPasswordReset(String email) async {
+    final callbackUrl = Uri.encodeQueryComponent(
+      '${_config.normalizedR2WorkerUrl}/auth-callback',
+    );
+    final uri = Uri.parse(
+      '${_config.normalizedSupabaseUrl}/auth/v1/recover?redirect_to=$callbackUrl',
+    );
+    final resp = await _http.post(
+      uri,
+      headers: _restHeaders(),
+      body: jsonEncode({'email': email.trim()}),
+    );
+    if (resp.statusCode >= 400) {
+      throw Exception('Şifre sıfırlama e-postası gönderilemedi (${resp.statusCode}).');
+    }
   }
 
   Future<CloudUserSession> signIn({
